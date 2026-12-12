@@ -29,13 +29,21 @@ function getRoleLabel(role) {
   return 'Visitor';
 }
 
+function getWorkspaceRoute(role) {
+  if (role === 'admin') return '/admin';
+  if (role === 'vendor') return '/vendor';
+  if (role === 'runner') return '/runner';
+  if (role === 'gate_staff') return '/gate-validation';
+  return '/tickets';
+}
+
 export default function ProfileMenu({
   venueName,
   isOpsMode = false,
   onSwitched,
 }) {
   const [open, setOpen] = useState(false);
-  const { user, isAuthenticated, logout } = useAuth();
+  const { user, isAuthenticated, authStatus, logout } = useAuth();
   const navigate = useNavigate();
 
   const closeMenu = () => {
@@ -48,6 +56,8 @@ export default function ProfileMenu({
     closeMenu();
     navigate('/login');
   };
+
+  const isChecking = authStatus === 'checking' && !isAuthenticated;
 
   return (
     <div className="relative">
@@ -72,6 +82,16 @@ export default function ProfileMenu({
               </div>
 
               <Link
+                to={getWorkspaceRoute(user.role)}
+                onClick={closeMenu}
+                role="menuitem"
+                className="flex min-h-[40px] w-full items-center gap-2 rounded-lg bg-[#FAFAF7] px-2.5 py-2 text-xs font-semibold text-[#142D25] hover:bg-[#F1FCE0]"
+              >
+                <RoleIcon role={user.role} className="h-4 w-4 text-[#142D25]" />
+                {user.role === 'visitor' ? 'My Digital Passes' : 'Open Operations Workspace'}
+              </Link>
+
+              <Link
                 to="/login"
                 onClick={closeMenu}
                 role="menuitem"
@@ -90,6 +110,11 @@ export default function ProfileMenu({
                 <LogOut className="h-4 w-4" aria-hidden="true" />
                 Sign Out
               </button>
+            </div>
+          ) : isChecking ? (
+            <div className="px-2 py-2">
+              <p className="text-xs font-semibold text-[#18221D]">Checking session...</p>
+              <p className="text-[11px] text-[#526059]">Verifying your signed-in access.</p>
             </div>
           ) : (
             <div className="space-y-1.5">
@@ -143,7 +168,11 @@ export default function ProfileMenu({
           </div>
           <div className="min-w-0">
             <p className="truncate text-xs font-semibold">
-              {isAuthenticated && user ? user.display_name : 'Guest · Sign In'}
+              {isAuthenticated && user
+                ? user.display_name
+                : isChecking
+                  ? 'Checking session...'
+                  : 'Guest · Sign In'}
             </p>
             <p
               className={`truncate text-[11px] ${
@@ -152,7 +181,9 @@ export default function ProfileMenu({
             >
               {isAuthenticated && user
                 ? `${getRoleLabel(user.role)} · ${venueName}`
-                : `${venueName} · Tap to sign in`}
+                : isChecking
+                  ? venueName
+                  : `${venueName} · Tap to sign in`}
             </p>
           </div>
         </div>

@@ -22,10 +22,40 @@ function defaultRouteForRole(role) {
   return '/';
 }
 
+function resolvePostLoginRoute(role, redirectTarget) {
+  const cleanTarget = (redirectTarget || '').trim();
+  const isStaff =
+    role === 'admin' ||
+    role === 'vendor' ||
+    role === 'runner' ||
+    role === 'gate_staff';
+
+  if (isStaff) {
+    if (
+      (role === 'admin' &&
+        (cleanTarget.startsWith('/admin') ||
+          cleanTarget.startsWith('/vendor') ||
+          cleanTarget.startsWith('/runner') ||
+          cleanTarget.startsWith('/gate-validation'))) ||
+      (role === 'vendor' && cleanTarget.startsWith('/vendor')) ||
+      (role === 'runner' && cleanTarget.startsWith('/runner')) ||
+      (role === 'gate_staff' && cleanTarget.startsWith('/gate-validation'))
+    ) {
+      return cleanTarget;
+    }
+    return defaultRouteForRole(role);
+  }
+
+  if (cleanTarget && !cleanTarget.startsWith('/login') && !cleanTarget.startsWith('/register')) {
+    return cleanTarget;
+  }
+  return '/';
+}
+
 export default function LoginPage() {
   const { login, isAuthenticated, user, sessionExpiredMessage, dismissSessionNotice } =
     useAuth();
-  const { setSelectedVenueId } = useVenue();
+  const { setSelectedVenueId, cartTotalCount } = useVenue();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -67,10 +97,16 @@ export default function LoginPage() {
     setErrorMessage('');
     try {
       const authResp = await login({ email: email.trim(), password });
-      if (authResp?.user?.venue_id) {
+      const role = authResp?.user?.role || 'visitor';
+      const keepActiveCartVenue =
+        role === 'visitor' &&
+        cartTotalCount > 0 &&
+        (redirectTarget.startsWith('/food') || redirectTarget.startsWith('/seatserve'));
+
+      if (authResp?.user?.venue_id && !keepActiveCartVenue) {
         setSelectedVenueId(authResp.user.venue_id);
       }
-      const nextRoute = redirectTarget || defaultRouteForRole(authResp?.user?.role);
+      const nextRoute = resolvePostLoginRoute(role, redirectTarget);
       navigate(nextRoute, { replace: true });
     } catch (err) {
       setErrorMessage(

@@ -31,7 +31,7 @@ function formatLogTime(isoString) {
 }
 
 export default function GateValidationPage() {
-  const { user, accessToken, isAuthenticated, handleUnauthorized } = useAuth();
+  const { user, accessToken, isAuthenticated, authStatus, handleUnauthorized } = useAuth();
   const { selectedVenue, setSelectedVenueId } = useVenue();
 
   const isStaffAuthorized =
@@ -113,6 +113,14 @@ export default function GateValidationPage() {
       setValidating(false);
     }
   };
+
+  if (authStatus === 'checking' && !isAuthenticated) {
+    return (
+      <div className="mx-auto max-w-xl rounded-xl border border-[#E3E6E1] bg-white p-6 text-center text-sm text-[#46534D]">
+        Checking your session...
+      </div>
+    );
+  }
 
   if (!isAuthenticated) {
     return (

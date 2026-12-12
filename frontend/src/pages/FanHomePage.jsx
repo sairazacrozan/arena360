@@ -34,8 +34,24 @@ import {
   getRecommendedEntrance,
 } from '../utils/formatters';
 
+function getHomeRoleLabel(role) {
+  if (role === 'gate_staff') return 'Gate Staff';
+  if (role === 'admin') return 'Venue Admin';
+  if (role === 'vendor') return 'Food Vendor';
+  if (role === 'runner') return 'Delivery Runner';
+  return 'Visitor';
+}
+
+function getHomeWorkspaceRoute(role) {
+  if (role === 'admin') return '/admin';
+  if (role === 'vendor') return '/vendor';
+  if (role === 'runner') return '/runner';
+  if (role === 'gate_staff') return '/gate-validation';
+  return '/tickets';
+}
+
 export default function FanHomePage() {
-  const { user, accessToken, isAuthenticated } = useAuth();
+  const { user, accessToken, isAuthenticated, authStatus } = useAuth();
   const {
     selectedVenue,
     selectedLocation,
@@ -46,8 +62,10 @@ export default function FanHomePage() {
   } = useVenue();
 
   const [latestOrder, setLatestOrder] = useState(null);
+  const [visitorPass, setVisitorPass] = useState(null);
 
   const authUserId = user?.id || null;
+  const authRole = user?.role || null;
   const venueId = selectedVenue.id;
 
   const loadLatestOrder = useCallback(async () => {
@@ -73,12 +91,26 @@ export default function FanHomePage() {
     }
   }, [isAuthenticated, accessToken, authUserId, venueId, activeOrderId]);
 
+  const loadPrimaryPass = useCallback(async () => {
+    if (!isAuthenticated || !accessToken || authRole !== 'visitor') {
+      setVisitorPass(null);
+      return;
+    }
+    try {
+      const list = await apiClient.listTickets(accessToken, venueId);
+      setVisitorPass(list[0] || null);
+    } catch {
+      setVisitorPass(null);
+    }
+  }, [isAuthenticated, accessToken, authRole, venueId]);
+
   useEffect(() => {
     const timer = window.setTimeout(() => {
       loadLatestOrder();
+      loadPrimaryPass();
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [loadLatestOrder]);
+  }, [loadLatestOrder, loadPrimaryPass]);
 
   useEffect(() => {
     if (
@@ -94,18 +126,47 @@ export default function FanHomePage() {
 
   const recommendedEntrance = getRecommendedEntrance(selectedVenue);
   const accessibleEntrance = getAccessibleEntrance(selectedVenue);
-  const primaryPass = selectedVenue.passes[0];
+  const primaryPass = (isAuthenticated && visitorPass) || selectedVenue.passes[0];
   const featuredItems = selectedVenue.menuItems.slice(0, 3);
   const totalEstimatedMinutesSaved =
     selectedVenue.timeSaved.minutesSaved + selectedVenue.gateFlow.timeSavedMins;
 
   return (
     <div className="space-y-6">
-      {/* Compact Venue Selector */}
+      {/* Compact Venue Selector & Authenticated Profile Bar */}
       <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
-        <p className="text-sm text-[#46534D]">
-          Welcome, <strong className="font-semibold text-[#18221D]">{selectedVenue.visitor.name}</strong>
-        </p>
+        {isAuthenticated && user ? (
+          <div className="flex flex-wrap items-center gap-2 text-sm text-[#46534D]">
+            <span>
+              Welcome, <strong className="font-semibold text-[#18221D]">{user.display_name}</strong>
+            </span>
+            <span className="rounded-full border border-[#C9DEC3] bg-[#F1FCE0] px-2.5 py-0.5 text-xs font-bold text-[#142D25]">
+              {getHomeRoleLabel(user.role)}
+            </span>
+            {user.role !== 'visitor' ? (
+              <Link
+                to={getHomeWorkspaceRoute(user.role)}
+                className="text-xs font-semibold text-[#142D25] underline hover:no-underline"
+              >
+                Open workspace
+              </Link>
+            ) : null}
+          </div>
+        ) : authStatus === 'checking' ? (
+          <p className="text-sm text-[#46534D]">Checking your session...</p>
+        ) : (
+          <div className="flex flex-wrap items-center gap-2.5 text-sm text-[#46534D]">
+            <span>
+              Welcome, <strong className="font-semibold text-[#18221D]">Guest</strong>
+            </span>
+            <Link
+              to="/login"
+              className="inline-flex min-h-[34px] items-center rounded-lg border border-[#142D25] bg-white px-3 py-1 text-xs font-semibold text-[#142D25] hover:bg-[#F2F4F0]"
+            >
+              Sign in
+            </Link>
+          </div>
+        )}
         <VenueSelector compact />
       </div>
 

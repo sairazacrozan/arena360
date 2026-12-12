@@ -7,7 +7,7 @@ import { useVenue } from '../hooks/useVenue';
 
 export default function RegisterPage() {
   const { register } = useAuth();
-  const { venues, selectedVenueId, setSelectedVenueId } = useVenue();
+  const { venues, selectedVenueId, setSelectedVenueId, cartTotalCount } = useVenue();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -48,7 +48,12 @@ export default function RegisterPage() {
         venueId,
         requiresAccessible,
       });
-      setSelectedVenueId(venueId);
+      const keepActiveCartVenue =
+        cartTotalCount > 0 &&
+        (redirectTarget.startsWith('/food') || redirectTarget.startsWith('/seatserve'));
+      if (!keepActiveCartVenue) {
+        setSelectedVenueId(venueId);
+      }
       navigate(redirectTarget, { replace: true });
     } catch (err) {
       setErrorMessage(

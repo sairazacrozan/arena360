@@ -10,7 +10,7 @@ import { useVenue } from '../hooks/useVenue';
 import { apiClient } from '../services/apiClient';
 
 export default function MyTicketsPage() {
-  const { user, accessToken, isAuthenticated, handleUnauthorized } = useAuth();
+  const { user, accessToken, isAuthenticated, authStatus, handleUnauthorized } = useAuth();
   const { selectedVenue } = useVenue();
 
   const [tickets, setTickets] = useState([]);
@@ -127,7 +127,11 @@ export default function MyTicketsPage() {
         </div>
       </div>
 
-      {!isAuthenticated ? (
+      {authStatus === 'checking' && !isAuthenticated ? (
+        <div className="rounded-xl border border-[#E3E6E1] bg-white p-8 text-center text-sm text-[#46534D]">
+          Checking your session and loading passes...
+        </div>
+      ) : !isAuthenticated ? (
         <div className="rounded-xl border border-[#E3E6E1] bg-white p-8 text-center space-y-3">
           <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-[#F1FCE0] text-[#142D25]">
             <KeyRound className="h-6 w-6" aria-hidden="true" />

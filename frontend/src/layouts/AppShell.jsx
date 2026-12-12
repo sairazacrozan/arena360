@@ -26,7 +26,7 @@ import { useVenue } from '../hooks/useVenue';
 
 export default function AppShell({ children }) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const { user, isAuthenticated, sessionExpiredMessage, dismissSessionNotice } = useAuth();
+  const { user, isAuthenticated, authStatus, sessionExpiredMessage, dismissSessionNotice } = useAuth();
   const {
     selectedVenue,
     venueStatus,
@@ -37,6 +37,26 @@ export default function AppShell({ children }) {
   const location = useLocation();
 
   const authRole = user?.role || 'visitor';
+  const mobileProfileRoute =
+    authRole === 'admin'
+      ? '/admin'
+      : authRole === 'vendor'
+        ? '/vendor'
+        : authRole === 'runner'
+          ? '/runner'
+          : authRole === 'gate_staff'
+            ? '/gate-validation'
+            : '/tickets';
+  const mobileRoleLabel =
+    authRole === 'gate_staff'
+      ? 'Staff'
+      : authRole === 'admin'
+        ? 'Admin'
+        : authRole === 'vendor'
+          ? 'Vendor'
+          : authRole === 'runner'
+            ? 'Runner'
+            : 'Visitor';
   const isStaffRole =
     isAuthenticated &&
     (authRole === 'admin' ||
@@ -282,18 +302,43 @@ export default function AppShell({ children }) {
           </div>
         </Link>
 
-        <button
-          type="button"
-          onClick={() => setMobileMenuOpen(true)}
-          aria-label="Open navigation menu"
-          className={`inline-flex h-11 w-11 items-center justify-center rounded-lg border cursor-pointer ${
-            isOpsMode
-              ? 'border-[#2B5246] bg-[#1A3B30] text-white'
-              : 'border-[#E3E6E1] bg-[#FAFAF7] text-[#18221D]'
-          }`}
-        >
-          <Menu className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
-        </button>
+        <div className="flex items-center gap-2">
+          {isAuthenticated && user ? (
+            <Link
+              to={mobileProfileRoute}
+              className={`inline-flex min-h-[38px] max-w-[165px] items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold ${
+                isOpsMode
+                  ? 'border-[#2B5246] bg-[#1A3B30] text-white'
+                  : 'border-[#C9DEC3] bg-[#F1FCE0] text-[#142D25]'
+              }`}
+            >
+              <span className="truncate">{user.display_name}</span>
+              <span className="shrink-0 rounded bg-white/90 px-1.5 py-0.5 text-[10px] font-bold uppercase text-[#142D25]">
+                {mobileRoleLabel}
+              </span>
+            </Link>
+          ) : authStatus !== 'checking' ? (
+            <Link
+              to="/login"
+              className="inline-flex min-h-[38px] items-center rounded-lg bg-[#142D25] px-3 py-1.5 text-xs font-semibold text-white"
+            >
+              Sign in
+            </Link>
+          ) : null}
+
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(true)}
+            aria-label="Open navigation menu"
+            className={`inline-flex h-11 w-11 items-center justify-center rounded-lg border cursor-pointer ${
+              isOpsMode
+                ? 'border-[#2B5246] bg-[#1A3B30] text-white'
+                : 'border-[#E3E6E1] bg-[#FAFAF7] text-[#18221D]'
+            }`}
+          >
+            <Menu className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
+          </button>
+        </div>
       </header>
 
       {/* Mobile Slide-Over Menu Drawer */}

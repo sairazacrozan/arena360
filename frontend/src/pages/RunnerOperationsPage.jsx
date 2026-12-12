@@ -138,7 +138,7 @@ function DeliveryCard({ delivery, onUpdateStatus, busyDeliveryId }) {
 }
 
 export default function RunnerOperationsPage() {
-  const { user, accessToken, isAuthenticated, handleUnauthorized } = useAuth();
+  const { user, accessToken, isAuthenticated, authStatus, handleUnauthorized } = useAuth();
   const { selectedVenue, isLoadingVenue, setSelectedVenueId } = useVenue();
   const runners = useMemo(() => selectedVenue?.runners || [], [selectedVenue]);
 
@@ -222,6 +222,14 @@ export default function RunnerOperationsPage() {
   const runnerInfo = deliveriesData?.runner || fallbackRunner;
   const activeDeliveries = deliveriesData?.active_deliveries || [];
   const completedDeliveries = deliveriesData?.completed_deliveries || [];
+
+  if (authStatus === 'checking' && !isAuthenticated) {
+    return (
+      <div className="rounded-xl border border-[#E3E6E1] bg-white p-8 text-center text-sm text-[#46534D]">
+        Checking your runner session...
+      </div>
+    );
+  }
 
   if (!isRunnerAuthorized) {
     return (

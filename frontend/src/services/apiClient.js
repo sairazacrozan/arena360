@@ -4,7 +4,7 @@
  * sends HttpOnly refresh cookies only to auth session endpoints, and throws explicit errors.
  */
 
-const REQUEST_TIMEOUT_MS = 10000;
+const REQUEST_TIMEOUT_MS = 20000;
 
 export class ApiClientError extends Error {
   constructor(message, status = 0) {
@@ -15,14 +15,41 @@ export class ApiClientError extends Error {
 }
 
 export function getApiBaseUrl() {
-  const configured = import.meta.env?.VITE_API_BASE_URL;
+  const configured = (import.meta.env?.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+
+  if (typeof window === 'undefined') {
+    return configured || 'http://127.0.0.1:8000';
+  }
+
+  const pageHost = window.location?.hostname || '';
+  const isLocalPage = pageHost === 'localhost' || pageHost === '127.0.0.1';
+  const isDefaultLocalApi =
+    !configured ||
+    configured === 'http://127.0.0.1:8000' ||
+    configured === 'http://localhost:8000';
+
+  // Route default local dev requests same-origin through Vite's /api proxy so
+  // HttpOnly refresh cookies and CSRF cookies stay on the exact browser origin.
+  if (import.meta.env?.DEV && isLocalPage && isDefaultLocalApi) {
+    return '';
+  }
+
   if (configured) {
-    return configured.replace(/\/+$/, '');
+    try {
+      const parsed = new URL(configured);
+      const isLoopbackApi =
+        parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+      if (isLocalPage && isLoopbackApi && parsed.hostname !== pageHost) {
+        parsed.hostname = pageHost;
+        return parsed.toString().replace(/\/+$/, '');
+      }
+    } catch {
+      // Preserve configured value as-is if not a full URL
+    }
+    return configured;
   }
-  if (typeof window !== 'undefined' && window.location?.hostname) {
-    return `http://${window.location.hostname}:8000`;
-  }
-  return 'http://127.0.0.1:8000';
+
+  return `http://${pageHost || '127.0.0.1'}:8000`;
 }
 
 async function requestJson(path, options = {}) {

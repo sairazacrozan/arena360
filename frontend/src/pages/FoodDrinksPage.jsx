@@ -83,7 +83,7 @@ function generateIdempotencyKey() {
 }
 
 export default function FoodDrinksPage() {
-  const { user, accessToken, isAuthenticated, handleUnauthorized } = useAuth();
+  const { user, accessToken, isAuthenticated, authStatus, handleUnauthorized } = useAuth();
   const {
     selectedVenue,
     selectedLocation,
@@ -377,7 +377,11 @@ export default function FoodDrinksPage() {
       </div>
 
       {activeTab === 'track' ? (
-        !isAuthenticated ? (
+        authStatus === 'checking' && !isAuthenticated ? (
+          <div className="rounded-xl border border-[#E3E6E1] bg-white p-8 text-center text-sm text-[#46534D]">
+            Checking your session and loading orders...
+          </div>
+        ) : !isAuthenticated ? (
           <div className="rounded-xl border border-[#E3E6E1] bg-white p-8 text-center space-y-3">
             <h2 className="font-display text-lg font-bold text-[#18221D]">
               Sign in to track your orders

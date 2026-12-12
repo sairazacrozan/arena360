@@ -243,7 +243,7 @@ function VendorOrderCard({
 }
 
 export default function VendorOperationsPage() {
-  const { user, accessToken, isAuthenticated, handleUnauthorized } = useAuth();
+  const { user, accessToken, isAuthenticated, authStatus, handleUnauthorized } = useAuth();
   const { selectedVenue, isLoadingVenue, setSelectedVenueId } = useVenue();
   const vendors = useMemo(() => selectedVenue?.vendors || [], [selectedVenue]);
   const runners = useMemo(() => selectedVenue?.runners || [], [selectedVenue]);
@@ -360,6 +360,14 @@ export default function VendorOperationsPage() {
 
   const immediateOrders = ordersData?.immediate_orders || [];
   const scheduledOrders = ordersData?.scheduled_orders || [];
+
+  if (authStatus === 'checking' && !isAuthenticated) {
+    return (
+      <div className="rounded-xl border border-[#E3E6E1] bg-white p-8 text-center text-sm text-[#46534D]">
+        Checking your vendor session...
+      </div>
+    );
+  }
 
   if (!isVendorAuthorized) {
     return (

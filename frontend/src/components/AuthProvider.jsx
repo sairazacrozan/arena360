@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AuthContext } from '../hooks/authContext';
 import { apiClient } from '../services/apiClient';
+
+const CSRF_STORAGE_KEY = 'arena360_csrf_token';
 
 function readCookie(name) {
   if (typeof document === 'undefined') return '';
@@ -10,16 +12,45 @@ function readCookie(name) {
   return match ? decodeURIComponent(match.split('=')[1] || '') : '';
 }
 
+function readStoredCsrf() {
+  try {
+    if (typeof window === 'undefined' || !window.sessionStorage) return '';
+    return window.sessionStorage.getItem(CSRF_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function writeStoredCsrf(token) {
+  try {
+    if (typeof window === 'undefined' || !window.sessionStorage) return;
+    if (token) {
+      window.sessionStorage.setItem(CSRF_STORAGE_KEY, token);
+    } else {
+      window.sessionStorage.removeItem(CSRF_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage errors gracefully
+  }
+}
+
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [accessToken, setAccessToken] = useState(null);
-  const [csrfToken, setCsrfToken] = useState(() => readCookie('arena360_csrf_token'));
   const [authStatus, setAuthStatus] = useState('checking');
   const [sessionExpiredMessage, setSessionExpiredMessage] = useState('');
 
+  const csrfRef = useRef(readCookie('arena360_csrf_token') || readStoredCsrf());
+  const authEpochRef = useRef(0);
+  const mountRestoredRef = useRef(false);
+
   const applyAuthSuccess = useCallback((authResp) => {
+    authEpochRef.current += 1;
+    const nextCsrf =
+      authResp.csrf_token || readCookie('arena360_csrf_token') || readStoredCsrf();
+    csrfRef.current = nextCsrf;
+    writeStoredCsrf(nextCsrf);
     setAccessToken(authResp.access_token);
-    setCsrfToken(authResp.csrf_token || readCookie('arena360_csrf_token'));
     setUser(authResp.user);
     setAuthStatus('authenticated');
     setSessionExpiredMessage('');
@@ -27,6 +58,9 @@ export function AuthProvider({ children }) {
   }, []);
 
   const clearAuth = useCallback((expiredMsg = '') => {
+    authEpochRef.current += 1;
+    csrfRef.current = '';
+    writeStoredCsrf('');
     setAccessToken(null);
     setUser(null);
     setAuthStatus('guest');
@@ -36,30 +70,51 @@ export function AuthProvider({ children }) {
   }, []);
 
   const refreshSession = useCallback(async () => {
-    const activeCsrf = csrfToken || readCookie('arena360_csrf_token');
+    const epoch = authEpochRef.current;
+    const activeCsrf =
+      readCookie('arena360_csrf_token') || csrfRef.current || readStoredCsrf();
     if (!activeCsrf) {
-      clearAuth();
+      if (authEpochRef.current === epoch) {
+        clearAuth();
+      }
       return null;
     }
     try {
       const resp = await apiClient.refreshSession(activeCsrf);
-      applyAuthSuccess(resp);
+      const meUser = await apiClient.getMe(resp.access_token);
+      if (authEpochRef.current !== epoch) {
+        return null;
+      }
+      applyAuthSuccess({
+        ...resp,
+        user: meUser || resp.user,
+      });
       return resp.access_token;
     } catch {
-      clearAuth();
+      if (authEpochRef.current === epoch) {
+        clearAuth();
+      }
       return null;
     }
-  }, [csrfToken, applyAuthSuccess, clearAuth]);
+  }, [applyAuthSuccess, clearAuth]);
 
   useEffect(() => {
+    let cancelled = false;
     const timer = window.setTimeout(() => {
-      refreshSession();
+      if (!cancelled && !mountRestoredRef.current) {
+        mountRestoredRef.current = true;
+        refreshSession();
+      }
     }, 0);
-    return () => window.clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [refreshSession]);
 
   const login = useCallback(
     async ({ email, password }) => {
+      authEpochRef.current += 1;
       const resp = await apiClient.login({ email, password });
       return applyAuthSuccess(resp);
     },
@@ -68,6 +123,7 @@ export function AuthProvider({ children }) {
 
   const register = useCallback(
     async ({ email, password, displayName, venueId, requiresAccessible }) => {
+      authEpochRef.current += 1;
       const resp = await apiClient.register({
         email,
         password,
@@ -81,14 +137,16 @@ export function AuthProvider({ children }) {
   );
 
   const logout = useCallback(async () => {
-    const activeCsrf = csrfToken || readCookie('arena360_csrf_token');
+    authEpochRef.current += 1;
+    const activeCsrf =
+      readCookie('arena360_csrf_token') || csrfRef.current || readStoredCsrf();
     try {
       await apiClient.logout(activeCsrf);
     } catch {
       // Clear local session regardless of network error
     }
     clearAuth('');
-  }, [csrfToken, clearAuth]);
+  }, [clearAuth]);
 
   const handleUnauthorized = useCallback(() => {
     clearAuth('Your session expired or is no longer valid. Please sign in again.');

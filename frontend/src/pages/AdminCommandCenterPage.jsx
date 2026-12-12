@@ -59,7 +59,7 @@ function formatSnapshotTime(isoString) {
 }
 
 export default function AdminCommandCenterPage() {
-  const { user, accessToken, isAuthenticated, handleUnauthorized } = useAuth();
+  const { user, accessToken, isAuthenticated, authStatus, handleUnauthorized } = useAuth();
   const { selectedVenue, setSelectedVenueId } = useVenue();
   const { vendorBoard, runnerDispatches } = selectedVenue.operations;
 
@@ -298,7 +298,7 @@ export default function AdminCommandCenterPage() {
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E3E6E1] bg-white p-4">
         <VenueSelector compact />
         <div className="flex flex-wrap items-center gap-2 text-xs">
-          {!isAdminAuthorized ? (
+          {!isAdminAuthorized && authStatus !== 'checking' ? (
             <Link
               to="/login?redirect=/admin"
               className="rounded-lg bg-[#142D25] px-3 py-1.5 font-semibold text-white"
