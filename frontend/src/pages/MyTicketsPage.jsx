@@ -1,6 +1,15 @@
 
-import { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, Compass, Info, KeyRound, RefreshCw, ShieldCheck } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Compass,
+  Info,
+  KeyRound,
+  RefreshCw,
+  ShieldCheck,
+  Ticket,
+} from 'lucide-react';
 import { Link } from 'react-router-dom';
 import PageHeader from '../components/PageHeader';
 import SmartImage from '../components/SmartImage';
@@ -12,12 +21,15 @@ import { apiClient } from '../services/apiClient';
 
 export default function MyTicketsPage() {
   const { user, accessToken, isAuthenticated, authStatus, handleUnauthorized } = useAuth();
-  const { selectedVenue } = useVenue();
+  const { selectedVenue, venues } = useVenue();
 
   const [tickets, setTickets] = useState([]);
   const [qrByTicket, setQrByTicket] = useState({});
   const [recommendation, setRecommendation] = useState(null);
+  const [venueFilter, setVenueFilter] = useState('all');
   const [loading, setLoading] = useState(false);
+  const [issuingPass, setIssuingPass] = useState(false);
+  const [passNotice, setPassNotice] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
 
   const venueId = selectedVenue.id;
@@ -28,7 +40,10 @@ export default function MyTicketsPage() {
     setLoading(true);
     setErrorMessage('');
     try {
-      const list = await apiClient.listTickets(accessToken, venueId);
+      const list = await apiClient.listTickets(
+        accessToken,
+        userRole === 'visitor' ? null : venueId
+      );
       setTickets(list);
 
       if (list.length > 0) {
@@ -43,18 +58,21 @@ export default function MyTicketsPage() {
           })
         );
         setQrByTicket(Object.fromEntries(qrEntries));
+      } else {
+        setQrByTicket({});
+      }
 
-        if (userRole === 'visitor') {
-          try {
-            const rec = await apiClient.getGateRecommendation(
-              venueId,
-              { ticket_id: list[0].id, reserve_allocation: false },
-              accessToken
-            );
-            setRecommendation(rec);
-          } catch {
-            setRecommendation(null);
-          }
+      const venuePass = list.find((t) => t.venue_id === venueId) || null;
+      if (userRole === 'visitor' && venuePass) {
+        try {
+          const rec = await apiClient.getGateRecommendation(
+            venueId,
+            { ticket_id: venuePass.id, reserve_allocation: false },
+            accessToken
+          );
+          setRecommendation(rec);
+        } catch {
+          setRecommendation(null);
         }
       } else {
         setRecommendation(null);
@@ -77,6 +95,48 @@ export default function MyTicketsPage() {
     }, 0);
     return () => window.clearTimeout(timer);
   }, [isAuthenticated, loadPasses]);
+
+  const handleGetDemoPass = async () => {
+    if (!isAuthenticated || !accessToken || userRole !== 'visitor' || issuingPass) return;
+    setIssuingPass(true);
+    setErrorMessage('');
+    setPassNotice('');
+    try {
+      const issued = await apiClient.issueDemoPass(accessToken, venueId, false);
+      setPassNotice(
+        `Demo venue pass (${issued.pass_code}) added for ${selectedVenue.name}.`
+      );
+      setVenueFilter('current');
+      await loadPasses();
+    } catch (err) {
+      if (err?.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+      setErrorMessage(err?.message || 'Unable to issue a demonstration venue pass right now.');
+    } finally {
+      setIssuingPass(false);
+    }
+  };
+
+  const hasPassForSelectedVenue = useMemo(
+    () => tickets.some((t) => t.venue_id === venueId),
+    [tickets, venueId]
+  );
+
+  const filteredTickets = useMemo(() => {
+    if (venueFilter === 'all') return tickets;
+    if (venueFilter === 'current') return tickets.filter((t) => t.venue_id === venueId);
+    return tickets.filter((t) => t.venue_id === venueFilter);
+  }, [tickets, venueFilter, venueId]);
+
+  const passVenueCounts = useMemo(() => {
+    const map = new Map();
+    for (const t of tickets) {
+      map.set(t.venue_id, (map.get(t.venue_id) || 0) + 1);
+    }
+    return map;
+  }, [tickets]);
 
   return (
     <div className="space-y-6">
@@ -179,6 +239,86 @@ export default function MyTicketsPage() {
             </div>
           ) : null}
 
+          {passNotice ? (
+            <div
+              role="status"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#C9DEC3] bg-[#F1FCE0] p-4 text-xs text-[#142D25]"
+            >
+              <span className="inline-flex items-center gap-2 font-semibold">
+                <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                {passNotice}
+              </span>
+              <Link to="/shuttle-parking" className="font-bold underline">
+                Go to Shuttle &amp; Parking
+              </Link>
+            </div>
+          ) : null}
+
+          {userRole === 'visitor' && !loading && !hasPassForSelectedVenue ? (
+            <div className="flex flex-col gap-3 rounded-xl border border-[#E6D5A7] bg-[#FDF9EC] p-4 text-xs text-[#5C4612] sm:flex-row sm:items-center sm:justify-between">
+              <div className="space-y-1">
+                <p className="font-display text-sm font-bold text-[#18221D]">
+                  Plan your visit to {selectedVenue.name}
+                </p>
+                <p className="leading-relaxed">
+                  You don&apos;t have a pass for {selectedVenue.name} yet. Obtain a demonstration venue pass (not a real purchased ticket) to unlock shuttle reservations, GateFlow pass routing, and SeatServe ordering here.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleGetDemoPass}
+                disabled={issuingPass}
+                className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-lg bg-[#142D25] px-4 py-2 text-xs font-bold text-white hover:bg-[#1C3D32] cursor-pointer disabled:opacity-60"
+              >
+                <Ticket className="h-4 w-4 text-[#B9F34D]" aria-hidden="true" />
+                {issuingPass ? 'Issuing demo pass...' : 'Get a venue pass'}
+              </button>
+            </div>
+          ) : null}
+
+          {userRole === 'visitor' && tickets.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Filter passes by venue">
+              <button
+                type="button"
+                onClick={() => setVenueFilter('all')}
+                className={`min-h-[38px] rounded-lg border px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                  venueFilter === 'all'
+                    ? 'border-[#142D25] bg-[#142D25] text-white'
+                    : 'border-[#E3E6E1] bg-white text-[#18221D] hover:bg-[#F2F4F0]'
+                }`}
+              >
+                All Venues ({tickets.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setVenueFilter('current')}
+                className={`min-h-[38px] rounded-lg border px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                  venueFilter === 'current'
+                    ? 'border-[#142D25] bg-[#142D25] text-white'
+                    : 'border-[#E3E6E1] bg-white text-[#18221D] hover:bg-[#F2F4F0]'
+                }`}
+              >
+                {selectedVenue.name} ({passVenueCounts.get(venueId) || 0})
+              </button>
+              {venues
+                .filter((v) => v.id !== venueId && (passVenueCounts.get(v.id) || 0) > 0)
+                .map((v) => (
+                  <button
+                    key={v.id}
+                    type="button"
+                    onClick={() => setVenueFilter(v.id)}
+                    className={`min-h-[38px] rounded-lg border px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                      venueFilter === v.id
+                        ? 'border-[#142D25] bg-[#142D25] text-white'
+                        : 'border-[#E3E6E1] bg-white text-[#18221D] hover:bg-[#F2F4F0]'
+                    }`}
+                  >
+                    {v.name} ({passVenueCounts.get(v.id)})
+                  </button>
+                ))}
+            </div>
+          ) : null}
+
           {recommendation?.has_recommendation && recommendation.recommended_gate ? (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#C9DEC3] bg-[#F1FCE0] p-4 text-xs text-[#142D25]">
               <div className="flex items-start gap-2.5">
@@ -203,18 +343,31 @@ export default function MyTicketsPage() {
             <div className="rounded-xl border border-[#E3E6E1] bg-white p-8 text-center text-sm text-[#46534D]">
               Loading your digital passes...
             </div>
-          ) : tickets.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-[#CBD2CC] bg-white p-8 text-center">
+          ) : filteredTickets.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-[#CBD2CC] bg-white p-8 text-center space-y-3">
               <p className="font-display text-base font-bold text-[#18221D]">
-                No passes found for {selectedVenue.name}
+                No passes found for {venueFilter === 'current' ? selectedVenue.name : 'this filter'}
               </p>
-              <p className="mt-1 text-sm text-[#46534D]">
-                Try switching to your registered venue ({user?.venue_id}) above.
+              <p className="text-sm text-[#46534D]">
+                {userRole === 'visitor'
+                  ? `You can switch filters above or get a free demonstration pass for ${selectedVenue.name}.`
+                  : `Staff ticket access is scoped to ${user?.venue_id}.`}
               </p>
+              {userRole === 'visitor' && !hasPassForSelectedVenue ? (
+                <button
+                  type="button"
+                  onClick={handleGetDemoPass}
+                  disabled={issuingPass}
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-[#142D25] px-4 py-2 text-xs font-bold text-white cursor-pointer disabled:opacity-60"
+                >
+                  <Ticket className="h-4 w-4 text-[#B9F34D]" aria-hidden="true" />
+                  {issuingPass ? 'Issuing demo pass...' : 'Get a venue pass'}
+                </button>
+              ) : null}
             </div>
           ) : (
             <div className="space-y-4">
-              {tickets.map((pass) => (
+              {filteredTickets.map((pass) => (
                 <TicketCard
                   key={pass.id}
                   pass={pass}

@@ -6,6 +6,7 @@ Simulated updates write demonstration telemetry rows only.
 """
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+import random
 import uuid
 from fastapi import HTTPException, status
 from sqlalchemy import delete, func, select
@@ -884,7 +885,10 @@ def recommend_gate(
 
     if payload.user_id is not None:
         user = db.scalar(select(User).where(User.id == payload.user_id))
-        if user is None or user.venue_id != venue_id:
+        is_exploring_visitor = bool(
+            actor and actor.role == "visitor" and actor.user_id == payload.user_id
+        )
+        if user is None or (not is_exploring_visitor and user.venue_id != venue_id):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Visitor profile does not belong to the selected venue.",
@@ -1391,3 +1395,107 @@ def simulate_venue_queues(
         message=message,
         gateflow=gateflow,
     )
+
+
+def run_simulated_telemetry_tick(
+    db: Session,
+    venue_ids: list[str] | None = None,
+    now_utc: datetime | None = None,
+    force: bool = False,
+    rng_seed: int | None = None,
+) -> int:
+    """Advance simulated GateFlow queue telemetry across venues in dev/demo mode.
+
+    Skips gates intentionally marked stale via admin stale-telemetry simulation
+    ('simulated_stale_sensor') so manual stale-handling tests remain intact.
+    """
+    settings = get_settings()
+    if not force:
+        if (
+            settings.environment.lower() not in {"development", "dev", "test", "local"}
+            or not settings.enable_demo_mutations
+        ):
+            return 0
+
+    ts = now_utc or _utc_now()
+    rng = random.Random(rng_seed) if rng_seed is not None else random.Random()
+
+    stmt = select(EntranceGate).order_by(EntranceGate.venue_id.asc(), EntranceGate.id.asc())
+    if venue_ids:
+        stmt = stmt.where(EntranceGate.venue_id.in_(venue_ids))
+    gates = list(db.scalars(stmt))
+    if not gates:
+        return 0
+
+    updated_count = 0
+    touched_venues: set[str] = set()
+
+    for gate in gates:
+        # Preserve explicit admin stale-sensor simulation until admin resets/updates
+        if gate.telemetry_source == "simulated_stale_sensor":
+            continue
+
+        if gate.operating_status in ("Closed", "Restricted") or gate.open_counters <= 0:
+            gate.queue_length = 0
+            gate.wait_minutes = 0
+            gate.processing_rate_per_min = 0
+            gate.last_telemetry_at = ts
+            gate.updated_at = ts
+            gate.telemetry_source = "simulated_demo_auto"
+            _record_gate_snapshot(db, gate, ts)
+            updated_count += 1
+            touched_venues.add(gate.venue_id)
+            continue
+
+        capacity = calculate_processing_capacity(
+            gate.open_counters,
+            gate.processing_rate_per_counter,
+            gate.operating_status,
+        )
+        # Keep arrival rates realistically bounded around current gate capacity
+        min_arrival = max(2.0, round(capacity * 0.35, 2))
+        max_arrival = max(min_arrival + 2.0, round(capacity * 1.38, 2))
+        drift = rng.uniform(-0.10, 0.10) * capacity
+        # Gentle mean-reversion toward initial equilibrium so queues remain plausible
+        target_arrival = max(min_arrival, min(max_arrival, float(gate.estimated_arrival_rate) + drift))
+        if gate.queue_length > gate.queue_capacity * 0.78 and target_arrival > capacity:
+            target_arrival = round(capacity * rng.uniform(0.75, 0.95), 2)
+        elif gate.queue_length < 15 and target_arrival < capacity * 0.65:
+            target_arrival = round(capacity * rng.uniform(0.70, 0.92), 2)
+
+        gate.estimated_arrival_rate = round(target_arrival, 2)
+
+        net_flow = round(gate.estimated_arrival_rate - capacity)
+        jitter = rng.randint(-3, 3)
+        max_safe_q = max(25, int(gate.queue_capacity * 0.92))
+        next_q = max(4, min(max_safe_q, gate.queue_length + net_flow + jitter))
+        gate.queue_length = next_q
+
+        _sync_gate_derived_columns(gate)
+        gate.last_telemetry_at = ts
+        gate.updated_at = ts
+        gate.telemetry_source = "simulated_demo_auto"
+        _record_gate_snapshot(db, gate, ts)
+        updated_count += 1
+        touched_venues.add(gate.venue_id)
+
+    # Prune old snapshots per gate beyond latest 40 to keep dev DB tidy
+    for gate in gates:
+        if gate.telemetry_source == "simulated_stale_sensor":
+            continue
+        old_ids = list(
+            db.scalars(
+                select(GateQueueSnapshot.id)
+                .where(GateQueueSnapshot.gate_id == gate.id)
+                .order_by(GateQueueSnapshot.recorded_at.desc(), GateQueueSnapshot.id.desc())
+                .offset(40)
+            )
+        )
+        if old_ids:
+            db.execute(delete(GateQueueSnapshot).where(GateQueueSnapshot.id.in_(old_ids)))
+
+    for vid in touched_venues:
+        _prune_expired_allocations(db, vid, ts)
+
+    db.commit()
+    return updated_count

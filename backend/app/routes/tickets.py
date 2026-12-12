@@ -1,8 +1,9 @@
-from fastapi import APIRouter, Depends, Path, Query
+from fastapi import APIRouter, Depends, Path, Query, Response, status
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.schemas.tickets import (
+    DemoPassRequest,
     TicketDetailSchema,
     TicketQrResponse,
     TicketValidateRequest,
@@ -13,6 +14,18 @@ from app.security import AuthenticatedUser, require_authenticated_actor
 from app.services import ticket_service
 
 router = APIRouter(prefix="/api", tags=["tickets"])
+
+
+@router.post("/tickets/demo-pass", response_model=TicketDetailSchema)
+def issue_demo_venue_pass(
+    payload: DemoPassRequest,
+    response: Response,
+    actor: AuthenticatedUser = Depends(require_authenticated_actor),
+    db: Session = Depends(get_db),
+) -> TicketDetailSchema:
+    ticket, created = ticket_service.issue_demo_pass_for_visitor(db, payload, actor)
+    response.status_code = status.HTTP_201_CREATED if created else status.HTTP_200_OK
+    return ticket
 
 
 @router.get("/tickets", response_model=list[TicketDetailSchema])

@@ -73,6 +73,24 @@ def _get_venue_or_404(db: Session, venue_id: str) -> Venue:
     return venue
 
 
+def _visitor_has_valid_venue_pass(
+    db: Session,
+    user_id: str,
+    venue_id: str,
+    now_utc: datetime,
+) -> bool:
+    tickets = list(
+        db.scalars(
+            select(Ticket).where(
+                Ticket.user_id == user_id,
+                Ticket.venue_id == venue_id,
+                Ticket.entry_status.in_(("unused", "used")),
+            )
+        )
+    )
+    return any(t.valid_until is None or _as_utc(t.valid_until) > now_utc for t in tickets)
+
+
 def _gate_name_map(db: Session, venue_id: str) -> dict[str, str]:
     gates = list(db.scalars(select(EntranceGate).where(EntranceGate.venue_id == venue_id)))
     return {g.id: g.short_name for g in gates}
@@ -296,25 +314,20 @@ def create_shuttle_reservation(
         )
 
     venue = _get_venue_or_404(db, payload.venue_id)
+    now_utc = _utc_now()
 
-    # Enforce venue authorization: admins only within assigned venue; visitors within registered venue or pass venue
-    if actor.venue_id != venue.id:
-        has_venue_ticket = False
-        if actor.role == "visitor":
-            has_venue_ticket = (
-                db.scalar(
-                    select(Ticket.id).where(
-                        Ticket.user_id == actor.user_id,
-                        Ticket.venue_id == venue.id,
-                        Ticket.entry_status.in_(("unused", "used")),
-                    )
-                )
-                is not None
+    if actor.role == "admin":
+        if actor.venue_id != venue.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Administrators can only reserve shuttles within {actor.venue_id}.",
             )
+    else:
+        has_venue_ticket = _visitor_has_valid_venue_pass(db, actor.user_id, venue.id, now_utc)
         if not has_venue_ticket:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"You are not authorized to reserve shuttles at {venue.name}.",
+                detail=f"Please get a venue pass for {venue.name} before reserving a shuttle.",
             )
 
     idem_key = (header_idempotency_key or payload.idempotency_key or "").strip() or None
@@ -744,6 +757,27 @@ def get_transport_recommendations(
     else:
         parking_guidance = rec_parking.explanation
 
+    if actor is None:
+        has_eligible_pass = False
+        eligibility_message = f"Sign in and get a pass for {venue.name} to reserve shuttle seats."
+    elif actor.role == "visitor":
+        has_eligible_pass = _visitor_has_valid_venue_pass(db, actor.user_id, venue.id, now_utc)
+        eligibility_message = (
+            None
+            if has_eligible_pass
+            else f"You don't have a pass for {venue.name} yet. Get a free demonstration venue pass to reserve shuttles."
+        )
+    elif actor.role == "admin":
+        has_eligible_pass = actor.venue_id == venue.id
+        eligibility_message = (
+            None
+            if has_eligible_pass
+            else f"Administrator shuttle management is limited to {actor.venue_id}."
+        )
+    else:
+        has_eligible_pass = False
+        eligibility_message = "Shuttle reservations are available for visitor accounts."
+
     return TransportRecommendationsResponse(
         venue_id=venue.id,
         venue_name=venue.name,
@@ -753,6 +787,8 @@ def get_transport_recommendations(
         gate_wait_minutes=recommended_gate_wait,
         gate_congestion_level=recommended_gate_cong,
         ticket_id=gate_rec.ticket_id,
+        has_eligible_pass=has_eligible_pass,
+        eligibility_message=eligibility_message,
         require_accessible=effective_accessible,
         recommended_shuttle=rec_shuttle,
         alternative_shuttles=alt_shuttles,

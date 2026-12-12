@@ -385,3 +385,88 @@ def test_e2e_congestion_alert_recommendation_and_counter_relief_across_all_venue
     updated_c = r_forecast.json()["gate"]
     assert updated_c["estimated_wait_minutes"] == 1.0
     assert updated_c["congestion_level"] == "low"
+
+
+@pytest.mark.api
+def test_auto_simulated_telemetry_tick_and_worker_lifecycle(client_with_db, monkeypatch):
+    import asyncio
+    from app.services import telemetry_worker
+
+    client, TestingSessionLocal = client_with_db
+
+    # 1. Age all venue gates > 20 mins -> 15-min stale safety rule rejects all recommendations
+    old_ts = datetime.now(timezone.utc) - timedelta(minutes=22)
+    with TestingSessionLocal() as db:
+        for gate in db.scalars(select(EntranceGate)):
+            gate.last_telemetry_at = old_ts
+        # Explicitly mark one gate as manual simulated stale sensor to verify preservation
+        stale_gate = db.get(EntranceGate, "gate-b")
+        stale_gate.telemetry_source = "simulated_stale_sensor"
+        db.commit()
+
+    rec_stale = client.post(
+        "/api/venues/kaveri-arena/gate-recommendations",
+        json={"reserve_allocation": False},
+    )
+    assert rec_stale.status_code == 200
+    assert rec_stale.json()["has_recommendation"] is False
+    assert "suitable entrance" in rec_stale.json()["headline"].lower()
+
+    # 2. Disabled demo mode or production must NOT run background simulation ticks
+    monkeypatch.setenv("ENABLE_DEMO_MUTATIONS", "false")
+    get_settings.cache_clear()
+    with TestingSessionLocal() as db:
+        assert gateflow_service.run_simulated_telemetry_tick(db) == 0
+
+    monkeypatch.setenv("ENABLE_DEMO_MUTATIONS", "true")
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    get_settings.cache_clear()
+    with TestingSessionLocal() as db:
+        assert gateflow_service.run_simulated_telemetry_tick(db) == 0
+
+    # 3. In enabled development mode, tick refreshes all normal gates across all 5 venues
+    monkeypatch.setenv("ENVIRONMENT", "development")
+    monkeypatch.setenv("ENABLE_DEMO_MUTATIONS", "true")
+    get_settings.cache_clear()
+    with TestingSessionLocal() as db:
+        updated = gateflow_service.run_simulated_telemetry_tick(db, rng_seed=42)
+        assert updated >= 13  # All gates across 5 venues except explicit simulated_stale_sensor
+
+        # Manual stale sensor stays stale; active gates are bounded & fresh
+        b_gate = db.get(EntranceGate, "gate-b")
+        assert b_gate.telemetry_source == "simulated_stale_sensor"
+        for g in db.scalars(select(EntranceGate)):
+            assert 0 <= g.queue_length <= g.queue_capacity
+            if g.id != "gate-b":
+                assert g.telemetry_source == "simulated_demo_auto"
+
+    # All 5 venues now produce valid GateFlow recommendations
+    for venue_id in (
+        "kaveri-arena",
+        "neela-lagoon",
+        "aravalli-park",
+        "bayview-resort",
+        "deccan-pavilion",
+    ):
+        rec_ok = client.post(
+            f"/api/venues/{venue_id}/gate-recommendations",
+            json={"reserve_allocation": False},
+        )
+        assert rec_ok.status_code == 200
+        assert rec_ok.json()["has_recommendation"] is True
+        assert rec_ok.json()["data_freshness"] == "fresh"
+
+    # 4. Background worker prevents duplicate tasks and shuts down gracefully
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr(telemetry_worker, "_execute_tick_sync", lambda: 0)
+
+    async def verify_worker():
+        started_first = await telemetry_worker.start_telemetry_worker()
+        started_second = await telemetry_worker.start_telemetry_worker()
+        assert started_first is True
+        assert started_second is False  # Duplicate worker prevented
+        assert telemetry_worker.is_worker_running() is True
+        await telemetry_worker.stop_telemetry_worker()
+        assert telemetry_worker.is_worker_running() is False
+
+    asyncio.run(verify_worker())

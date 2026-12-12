@@ -148,6 +148,8 @@ class TransportRecommendationsResponse(BaseModel):
     gate_wait_minutes: float | None
     gate_congestion_level: str | None
     ticket_id: str | None
+    has_eligible_pass: bool = False
+    eligibility_message: str | None = None
     require_accessible: bool
     recommended_shuttle: RecommendedShuttleOptionSchema | None
     alternative_shuttles: list[RecommendedShuttleOptionSchema]

@@ -12,6 +12,7 @@ from app.models import (
     FoodOrder,
     MenuItem,
     OrderItem,
+    Ticket,
     User,
     Vendor,
     Venue,
@@ -225,6 +226,42 @@ def _get_order_or_404(db: Session, order_id: str) -> FoodOrder:
     return order
 
 
+def _assert_visitor_venue_access(
+    db: Session,
+    venue: Venue,
+    user: User | None,
+    actor: AuthenticatedUser,
+) -> None:
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Visitor profile does not exist.",
+        )
+    if user.venue_id == venue.id:
+        return
+    if actor.role == "visitor":
+        has_pass = (
+            db.scalar(
+                select(Ticket.id).where(
+                    Ticket.user_id == actor.user_id,
+                    Ticket.venue_id == venue.id,
+                    Ticket.entry_status.in_(("unused", "used")),
+                )
+            )
+            is not None
+        )
+        if has_pass:
+            return
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Please get a venue pass for {venue.name} before placing SeatServe orders here.",
+        )
+    raise HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail="Visitor profile does not belong to the selected venue.",
+    )
+
+
 def create_order(
     db: Session,
     payload: CreateOrderRequest,
@@ -267,11 +304,7 @@ def create_order(
         )
 
     user = db.scalar(select(User).where(User.id == payload.user_id))
-    if user is None or user.venue_id != venue.id:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Visitor profile does not belong to the selected venue.",
-        )
+    _assert_visitor_venue_access(db, venue, user, actor)
 
     vendor = db.scalar(select(Vendor).where(Vendor.id == payload.vendor_id))
     if vendor is None or vendor.venue_id != venue.id:
@@ -456,11 +489,7 @@ def create_checkout(
         )
 
     user = db.scalar(select(User).where(User.id == payload.user_id))
-    if user is None or user.venue_id != venue.id:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Visitor profile does not belong to the selected venue.",
-        )
+    _assert_visitor_venue_access(db, venue, user, actor)
 
     location = db.scalar(
         select(DeliveryLocation).where(DeliveryLocation.id == payload.delivery_location_id)

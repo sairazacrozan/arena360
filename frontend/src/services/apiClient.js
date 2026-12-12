@@ -68,6 +68,7 @@ async function requestJson(path, options = {}) {
     const response = await fetch(`${getApiBaseUrl()}${path}`, {
       method: options.method || 'GET',
       headers,
+      cache: 'no-store',
       credentials: options.includeCredentials ? 'include' : 'same-origin',
       body: options.body ? JSON.stringify(options.body) : undefined,
       signal: controller.signal,
@@ -300,6 +301,16 @@ export const apiClient = {
   listTickets(token, venueId = null) {
     const qs = venueId ? `?venue_id=${encodeURIComponent(venueId)}` : '';
     return requestJson(`/api/tickets${qs}`, { token });
+  },
+  issueDemoPass(token, venueId, requiresAccessible = false) {
+    return requestJson('/api/tickets/demo-pass', {
+      method: 'POST',
+      body: {
+        venue_id: venueId,
+        requires_accessible: Boolean(requiresAccessible),
+      },
+      token,
+    });
   },
   getTicket(token, ticketId) {
     return requestJson(`/api/tickets/${encodeURIComponent(ticketId)}`, { token });

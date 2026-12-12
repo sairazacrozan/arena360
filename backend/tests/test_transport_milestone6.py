@@ -332,3 +332,136 @@ def test_accessible_transport_gateflow_and_e2e_workflow(seeded_session_factory):
         assert next(s for s in after_cancel if s["id"] == "st-sh-1")["seats_remaining"] == seats_before
     finally:
         app.dependency_overrides.clear()
+
+
+def test_single_visitor_multi_venue_demo_pass_shuttle_seatserve_and_gateflow(seeded_session_factory, monkeypatch):
+    TestingSessionLocal, _ = seeded_session_factory
+    client = _make_client(TestingSessionLocal)
+    try:
+        vis_headers, vis_user = _login_headers(client, "visitor.kaveri@arena360.demo")
+        adm_headers, _ = _login_headers(client, "admin.kaveri@arena360.demo")
+
+        # 1. Before pass at Deccan Live Pavilion: shuttle & checkout prompt friendly 403, GateFlow still works
+        pre_rec = client.get("/api/venues/deccan-pavilion/transport-recommendations", headers=vis_headers)
+        assert pre_rec.status_code == 200
+        assert pre_rec.json()["has_eligible_pass"] is False
+
+        pre_sh = client.post(
+            "/api/shuttle-reservations",
+            json={"venue_id": "deccan-pavilion", "shuttle_id": "ev-sh-1", "seats_reserved": 2},
+            headers=vis_headers,
+        )
+        assert pre_sh.status_code == 403
+        assert "get a venue pass" in pre_sh.json()["detail"].lower()
+
+        pre_food = client.post(
+            "/api/checkouts",
+            json={
+                "venue_id": "deccan-pavilion",
+                "user_id": vis_user["id"],
+                "delivery_location_id": "loc-ev-1",
+                "delivery_mode": "immediate",
+                "items": [{"menu_item_id": "ev-food-1", "quantity": 1}],
+            },
+            headers=vis_headers,
+        )
+        assert pre_food.status_code == 403
+        assert "get a venue pass" in pre_food.json()["detail"].lower()
+
+        pre_gf = client.post(
+            "/api/venues/deccan-pavilion/gate-recommendations",
+            json={"user_id": vis_user["id"], "reserve_allocation": False},
+            headers=vis_headers,
+        )
+        assert pre_gf.status_code == 200
+        assert pre_gf.json()["ticket_id"] is None
+
+        # Non-visitor and disabled demo mode cannot issue demo passes
+        assert client.post("/api/tickets/demo-pass", json={"venue_id": "deccan-pavilion"}, headers=adm_headers).status_code == 403
+        monkeypatch.setenv("ENABLE_DEMO_MUTATIONS", "false")
+        get_settings.cache_clear()
+        assert client.post("/api/tickets/demo-pass", json={"venue_id": "deccan-pavilion"}, headers=vis_headers).status_code == 403
+        monkeypatch.delenv("ENABLE_DEMO_MUTATIONS", raising=False)
+        get_settings.cache_clear()
+
+        # 2. Obtain demo pass for all remaining venues and verify idempotency + services
+        for venue_id, shuttle_id, loc_id, item_id in [
+            ("deccan-pavilion", "ev-sh-1", "loc-ev-1", "ev-food-1"),
+            ("neela-lagoon", "wp-sh-1", "loc-wp-1", "wp-food-1"),
+            ("aravalli-park", "ap-sh-1", "loc-ap-1", "ap-food-1"),
+            ("bayview-resort", "rs-sh-1", "loc-rs-1", "rs-food-1"),
+        ]:
+            pass_1 = client.post(
+                "/api/tickets/demo-pass",
+                json={"venue_id": venue_id},
+                headers=vis_headers,
+            )
+            assert pass_1.status_code == 201, pass_1.text
+            p_body = pass_1.json()
+            assert p_body["venue_id"] == venue_id
+            assert p_body["is_demo"] is True
+            assert "Demo" in p_body["tier"]
+
+            # Idempotent repeat call returns 200 with same pass
+            pass_2 = client.post(
+                "/api/tickets/demo-pass",
+                json={"venue_id": venue_id},
+                headers=vis_headers,
+            )
+            assert pass_2.status_code == 200
+            assert pass_2.json()["id"] == p_body["id"]
+
+            # GateFlow now binds to the newly issued pass for this venue
+            gf_after = client.post(
+                f"/api/venues/{venue_id}/gate-recommendations",
+                json={"user_id": vis_user["id"], "reserve_allocation": False},
+                headers=vis_headers,
+            )
+            assert gf_after.status_code == 200
+            assert gf_after.json()["ticket_id"] == p_body["id"]
+
+            # Transport recommendation confirms pass eligibility & reserves/cancels shuttle
+            t_rec = client.get(f"/api/venues/{venue_id}/transport-recommendations", headers=vis_headers)
+            assert t_rec.status_code == 200
+            assert t_rec.json()["has_eligible_pass"] is True
+
+            res_ok = client.post(
+                "/api/shuttle-reservations",
+                json={"venue_id": venue_id, "shuttle_id": shuttle_id, "seats_reserved": 2},
+                headers=vis_headers,
+            )
+            assert res_ok.status_code == 201, res_ok.text
+            cancel_ok = client.post(
+                f"/api/shuttle-reservations/{res_ok.json()['id']}/cancel",
+                headers=vis_headers,
+            )
+            assert cancel_ok.status_code == 200
+
+            # SeatServe checkout also works at explored venue
+            food_ok = client.post(
+                "/api/checkouts",
+                json={
+                    "venue_id": venue_id,
+                    "user_id": vis_user["id"],
+                    "delivery_location_id": loc_id,
+                    "delivery_mode": "immediate",
+                    "items": [{"menu_item_id": item_id, "quantity": 1}],
+                },
+                headers=vis_headers,
+            )
+            assert food_ok.status_code == 201, food_ok.text
+
+        # All 5 venues now present in GET /api/tickets for single visitor
+        all_passes = client.get("/api/tickets", headers=vis_headers).json()
+        assert {p["venue_id"] for p in all_passes} == {
+            "kaveri-arena",
+            "deccan-pavilion",
+            "neela-lagoon",
+            "aravalli-park",
+            "bayview-resort",
+        }
+    finally:
+        monkeypatch.delenv("ENABLE_DEMO_MUTATIONS", raising=False)
+        get_settings.cache_clear()
+        app.dependency_overrides.clear()
+

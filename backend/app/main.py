@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.config import get_settings
@@ -8,13 +9,25 @@ from app.routes.orders import router as orders_router
 from app.routes.tickets import router as tickets_router
 from app.routes.transport import router as transport_router
 from app.routes.venues import router as venues_router
+from app.services.telemetry_worker import start_telemetry_worker, stop_telemetry_worker
 
 settings = get_settings()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    await start_telemetry_worker()
+    try:
+        yield
+    finally:
+        await stop_telemetry_worker()
+
 
 app = FastAPI(
     title="ARENA360 API",
     description="Milestone 6 backend for Auth, Digital Tickets, SeatServe, GateFlow, and Intelligent Transportation.",
     version="0.6.0",
+    lifespan=lifespan,
 )
 
 app.add_middleware(

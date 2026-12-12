@@ -2,6 +2,11 @@ from datetime import datetime
 from pydantic import BaseModel, ConfigDict, Field
 
 
+class DemoPassRequest(BaseModel):
+    venue_id: str = Field(..., min_length=2, max_length=64, pattern=r"^[a-z0-9-]+$")
+    requires_accessible: bool = False
+
+
 class TicketDetailSchema(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

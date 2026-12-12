@@ -67,6 +67,7 @@ export default function StadiumGatesPage() {
   const [recommendation, setRecommendation] = useState(null);
   const [isLoading, setIsLoading] = useState(false);
   const [isReserving, setIsReserving] = useState(false);
+  const [issuingPass, setIssuingPass] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
 
   const venueId = selectedVenue.id;
@@ -173,6 +174,10 @@ export default function StadiumGatesPage() {
         queueDepth: g.effective_queue_length,
         openCounters: `${g.open_counters} of ${g.total_counters} lanes`,
         status: g.operating_status,
+        friendlyLabel: g.friendly_congestion_label,
+        congestionLevel: g.congestion_level,
+        isStale: Boolean(g.is_stale),
+        lastTelemetryAt: g.last_telemetry_at,
         eligible: g.is_eligible,
         accessible: g.is_accessible,
         closed: !g.is_available,
@@ -309,6 +314,41 @@ export default function StadiumGatesPage() {
       {isLoading && !gateFlow ? (
         <div className="rounded-xl border border-[#E3E6E1] bg-white p-8 text-center text-sm text-[#46534D]">
           Checking entrance queues and eligibility for {selectedVenue.name}...
+        </div>
+      ) : null}
+
+      {isAuthVisitor && recommendation && !recommendation.ticket_id ? (
+        <div
+          role="status"
+          className="flex flex-col gap-3 rounded-xl border border-[#E6D5A7] bg-[#FDF9EC] p-4 text-xs text-[#5C4612] sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div>
+            <p className="font-display text-sm font-bold text-[#18221D]">
+              Exploring {selectedVenue.name} without a pass
+            </p>
+            <p className="mt-0.5">
+              Get a free demonstration venue pass (not a real ticket) so GateFlow can match your pass&apos;s permitted gates and unlock shuttles.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={issuingPass}
+            onClick={async () => {
+              if (!accessToken || issuingPass) return;
+              setIssuingPass(true);
+              try {
+                await apiClient.issueDemoPass(accessToken, venueId, requireAccessible);
+                await fetchGateFlowData();
+              } catch (err) {
+                setErrorMessage(err?.message || 'Unable to obtain a demonstration pass.');
+              } finally {
+                setIssuingPass(false);
+              }
+            }}
+            className="inline-flex min-h-[44px] shrink-0 items-center justify-center rounded-lg bg-[#142D25] px-4 py-2 text-xs font-bold text-white hover:bg-[#1C3D32] cursor-pointer disabled:opacity-60"
+          >
+            {issuingPass ? 'Issuing demo pass...' : 'Get a venue pass'}
+          </button>
         </div>
       ) : null}
 
@@ -513,8 +553,8 @@ export default function StadiumGatesPage() {
                       </div>
                     </div>
                     <StatusPill
-                      label={gate.friendly_congestion_label}
-                      tone={getToneFromCongestion(gate.congestion_level)}
+                      label={gate.is_stale ? 'Stale Telemetry' : gate.friendly_congestion_label}
+                      tone={gate.is_stale ? 'moderate' : getToneFromCongestion(gate.congestion_level)}
                     />
                   </div>
 
@@ -525,7 +565,7 @@ export default function StadiumGatesPage() {
                         Estimated Wait
                       </span>
                       <span className="font-display text-base font-bold text-[#142D25]">
-                        {gate.wait_display}
+                        {gate.is_stale ? `Stale (${gate.wait_display})` : gate.wait_display}
                       </span>
                     </div>
                     <div>

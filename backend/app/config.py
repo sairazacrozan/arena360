@@ -39,6 +39,8 @@ class Settings(BaseSettings):
     demo_account_password: str = ""
     gateflow_stale_telemetry_mins: int = 15
     gateflow_allocation_ttl_mins: int = 5
+    gateflow_sim_interval_seconds: int = 60
+    enable_background_telemetry_sim: bool = True
 
     @property
     def effective_jwt_secret(self) -> str:

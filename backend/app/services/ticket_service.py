@@ -1,11 +1,13 @@
 """Digital ticket management, opaque QR generation, and concurrency-safe ticket validation."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import io
+import uuid
 from fastapi import HTTPException, status
 import segno
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.models import (
     EntranceGate,
     Ticket,
@@ -14,13 +16,14 @@ from app.models import (
     Venue,
 )
 from app.schemas.tickets import (
+    DemoPassRequest,
     TicketDetailSchema,
     TicketQrResponse,
     TicketValidateRequest,
     TicketValidateResponse,
     TicketValidationLogSchema,
 )
-from app.security import AuthenticatedUser, generate_opaque_token
+from app.security import LOCAL_DEV_ENVIRONMENTS, AuthenticatedUser, generate_opaque_token
 
 
 def _utc_now() -> datetime:
@@ -132,6 +135,112 @@ def list_tickets_for_actor(
 
     tickets = list(db.scalars(stmt.order_by(Ticket.created_at.desc(), Ticket.id.asc())))
     return [_serialize_ticket(db, t) for t in tickets]
+
+
+def issue_demo_pass_for_visitor(
+    db: Session,
+    payload: DemoPassRequest,
+    actor: AuthenticatedUser,
+) -> tuple[TicketDetailSchema, bool]:
+    settings = get_settings()
+    if settings.environment.lower() not in LOCAL_DEV_ENVIRONMENTS or not settings.enable_demo_mutations:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Demonstration venue passes are only available in enabled local development mode.",
+        )
+
+    if actor.role != "visitor":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only visitor accounts can request multi-venue demonstration passes.",
+        )
+
+    venue = db.scalar(select(Venue).where(Venue.id == payload.venue_id))
+    if venue is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Venue '{payload.venue_id}' was not found.",
+        )
+
+    now_utc = _utc_now()
+    existing = db.scalar(
+        select(Ticket)
+        .where(
+            Ticket.user_id == actor.user_id,
+            Ticket.venue_id == venue.id,
+            Ticket.entry_status.in_(("unused", "used")),
+        )
+        .order_by(Ticket.created_at.desc(), Ticket.id.asc())
+    )
+    if existing is not None and (existing.valid_until is None or _as_utc(existing.valid_until) > now_utc):
+        return _serialize_ticket(db, existing), False
+
+    venue_prefix = "".join(ch for ch in venue.id.upper() if ch.isalpha())[:3] or "VNU"
+    ticket_id = f"tkt-demo-{uuid.uuid4().hex[:10]}"
+    pass_code = f"A360-{venue_prefix}-{uuid.uuid4().hex[:5].upper()}"
+
+    ticket = Ticket(
+        id=ticket_id,
+        venue_id=venue.id,
+        user_id=actor.user_id,
+        pass_code=pass_code,
+        qr_token=generate_opaque_token(24),
+        title=f"{venue.name} · Demo Visitor Pass",
+        subtitle="Demonstration pass for multi-venue exploration (not a purchased ticket)",
+        tier="Demo Visitor Pass",
+        holder_name=actor.display_name,
+        valid_zone="Standard Public Entrances & General Concourse",
+        date_display=f"Demo Pass · {venue.hours_display}",
+        location_meta=f"{venue.city} · {venue.type_label} · Demo Pass",
+        status="Demo Pass",
+        requires_accessible=bool(payload.requires_accessible),
+        valid_from=now_utc - timedelta(hours=1),
+        valid_until=now_utc + timedelta(hours=24),
+        entry_status="unused",
+        is_demo=True,
+    )
+    db.add(ticket)
+    db.flush()
+
+    # Copy eligibility template from the venue's primary seeded pass when available
+    gates = list(
+        db.scalars(
+            select(EntranceGate)
+            .where(EntranceGate.venue_id == venue.id)
+            .order_by(EntranceGate.id.asc())
+        )
+    )
+    template_ticket = db.scalar(
+        select(Ticket)
+        .where(Ticket.venue_id == venue.id, Ticket.id != ticket.id)
+        .order_by(Ticket.created_at.asc(), Ticket.id.asc())
+    )
+    template_elig: dict[str, bool] = {}
+    if template_ticket is not None:
+        rows = list(
+            db.scalars(
+                select(TicketGateEligibility).where(
+                    TicketGateEligibility.venue_id == venue.id,
+                    TicketGateEligibility.ticket_id == template_ticket.id,
+                )
+            )
+        )
+        template_elig = {r.gate_id: r.is_eligible for r in rows}
+
+    for gate in gates:
+        default_eligible = gate.operating_status != "Restricted"
+        db.add(
+            TicketGateEligibility(
+                venue_id=venue.id,
+                ticket_id=ticket.id,
+                gate_id=gate.id,
+                is_eligible=template_elig.get(gate.id, default_eligible),
+            )
+        )
+
+    db.commit()
+    db.refresh(ticket)
+    return _serialize_ticket(db, ticket), True
 
 
 def get_ticket_detail(

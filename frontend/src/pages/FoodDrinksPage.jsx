@@ -121,6 +121,7 @@ export default function FoodDrinksPage() {
   const [reviewConfirmed, setReviewConfirmed] = useState(false);
   const [idempotencyKey, setIdempotencyKey] = useState(() => generateIdempotencyKey());
   const [submittingOrder, setSubmittingOrder] = useState(false);
+  const [issuingPass, setIssuingPass] = useState(false);
   const [checkoutError, setCheckoutError] = useState('');
 
   // Order Tracking & History
@@ -1116,9 +1117,32 @@ export default function FoodDrinksPage() {
                       </label>
 
                       {checkoutError ? (
-                        <div role="alert" className="flex items-start gap-2 rounded-xl border border-[#E8C5BA] bg-[#FDF3F0] p-3.5 text-xs text-[#7A2A18]">
-                          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={2} aria-hidden="true" />
-                          <span>{checkoutError}</span>
+                        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E8C5BA] bg-[#FDF3F0] p-3.5 text-xs text-[#7A2A18]">
+                          <span className="inline-flex items-start gap-2">
+                            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={2} aria-hidden="true" />
+                            <span>{checkoutError}</span>
+                          </span>
+                          {checkoutError.toLowerCase().includes('venue pass') && isAuthenticated ? (
+                            <button
+                              type="button"
+                              disabled={issuingPass}
+                              onClick={async () => {
+                                if (!accessToken || issuingPass) return;
+                                setIssuingPass(true);
+                                try {
+                                  await apiClient.issueDemoPass(accessToken, selectedVenue.id, false);
+                                  setCheckoutError('');
+                                } catch (err) {
+                                  setCheckoutError(err?.message || 'Unable to issue a demo pass.');
+                                } finally {
+                                  setIssuingPass(false);
+                                }
+                              }}
+                              className="inline-flex min-h-[36px] items-center rounded-lg bg-[#142D25] px-3 py-1.5 font-semibold text-white cursor-pointer disabled:opacity-60"
+                            >
+                              {issuingPass ? 'Issuing...' : 'Get a venue pass'}
+                            </button>
+                          ) : null}
                         </div>
                       ) : null}
                     </>

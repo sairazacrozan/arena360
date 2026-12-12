@@ -90,6 +90,8 @@ export default function ShuttleParkingPage() {
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [issuingPass, setIssuingPass] = useState(false);
+  const [passNotice, setPassNotice] = useState('');
   const [actionError, setActionError] = useState('');
   const [confirmedReservation, setConfirmedReservation] = useState(null);
   const [cancellingId, setCancellingId] = useState('');
@@ -199,8 +201,49 @@ export default function ShuttleParkingPage() {
     setCheckoutIdemKey(makeIdempotencyKey());
   };
 
+  const hasEligiblePass = Boolean(
+    recommendations?.has_eligible_pass ||
+      (isAuthenticated && userRole === 'visitor' && visitorTicket)
+  );
+  const needsVenuePass = Boolean(
+    isAuthenticated &&
+      userRole === 'visitor' &&
+      !loading &&
+      recommendations &&
+      !hasEligiblePass
+  );
+
+  const handleGetDemoPass = async () => {
+    if (!isAuthenticated || !accessToken || issuingPass) return;
+    setIssuingPass(true);
+    setActionError('');
+    setPassNotice('');
+    try {
+      const issued = await apiClient.issueDemoPass(
+        accessToken,
+        venueId,
+        requireAccessible
+      );
+      setVisitorTicket(issued);
+      setPassNotice(
+        `Demo venue pass (${issued.pass_code}) added for ${selectedVenue.name}. You can now reserve shuttle seats.`
+      );
+      await loadTransportData();
+    } catch (err) {
+      if (err?.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+      setActionError(err?.message || 'Unable to obtain a demonstration venue pass right now.');
+    } finally {
+      setIssuingPass(false);
+    }
+  };
+
   const handleReserveSeats = async () => {
-    if (!selectedShuttle || !isAuthenticated || !accessToken || submitting) return;
+    if (!selectedShuttle || !isAuthenticated || !accessToken || submitting || !hasEligiblePass) {
+      return;
+    }
     setSubmitting(true);
     setActionError('');
     try {
@@ -362,6 +405,46 @@ export default function ShuttleParkingPage() {
               </div>
             </div>
           </div>
+        </section>
+      ) : null}
+
+      {passNotice ? (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#C9DEC3] bg-[#F1FCE0] p-4 text-xs text-[#142D25]"
+        >
+          <span className="inline-flex items-center gap-2 font-semibold">
+            <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+            {passNotice}
+          </span>
+          <Link to="/tickets" className="font-bold underline">
+            View My Passes
+          </Link>
+        </div>
+      ) : null}
+
+      {needsVenuePass ? (
+        <section
+          aria-label="Plan your visit and get a venue pass"
+          className="flex flex-col gap-3 rounded-xl border border-[#E6D5A7] bg-[#FDF9EC] p-4 text-xs text-[#5C4612] sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="space-y-1">
+            <p className="font-display text-sm font-bold text-[#18221D]">
+              Plan your visit to {selectedVenue.name}
+            </p>
+            <p className="leading-relaxed">
+              You don&apos;t have an eligible pass for {selectedVenue.name} yet. Get a free demonstration venue pass (not a real purchased admission ticket) to reserve shuttles and personalize GateFlow directions.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleGetDemoPass}
+            disabled={issuingPass}
+            className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-lg bg-[#142D25] px-4 py-2 text-xs font-bold text-white hover:bg-[#1C3D32] cursor-pointer disabled:opacity-60"
+          >
+            <Ticket className="h-4 w-4 text-[#B9F34D]" aria-hidden="true" />
+            {issuingPass ? 'Issuing demo pass...' : 'Get a venue pass'}
+          </button>
         </section>
       ) : null}
 
@@ -620,16 +703,39 @@ export default function ShuttleParkingPage() {
                     />
                   </div>
 
+                  {needsVenuePass ? (
+                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#E6D5A7] bg-[#FDF9EC] p-3 text-xs text-[#5C4612]">
+                      <span>
+                        A pass for {selectedVenue.name} is required before reserving seats.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleGetDemoPass}
+                        disabled={issuingPass}
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#142D25] px-3 py-1.5 font-semibold text-white cursor-pointer disabled:opacity-60"
+                      >
+                        <Ticket className="h-3.5 w-3.5 text-[#B9F34D]" aria-hidden="true" />
+                        {issuingPass ? 'Issuing...' : 'Get a venue pass'}
+                      </button>
+                    </div>
+                  ) : null}
+
                   <button
                     type="button"
-                    disabled={submitting || !selectedShuttle.is_bookable}
+                    disabled={!hasEligiblePass || submitting || !selectedShuttle.is_bookable}
                     onClick={handleReserveSeats}
-                    className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-lg bg-[#142D25] px-5 py-2.5 text-sm font-bold text-white hover:bg-[#1C3D32] cursor-pointer disabled:opacity-60"
+                    className={`inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-lg px-5 py-2.5 text-sm font-bold ${
+                      !hasEligiblePass || submitting || !selectedShuttle.is_bookable
+                        ? 'border border-[#D8DED9] bg-[#F2F4F0] text-[#5B6862] cursor-not-allowed'
+                        : 'bg-[#142D25] text-white hover:bg-[#1C3D32] cursor-pointer'
+                    }`}
                   >
-                    <Bus className="h-4 w-4 text-[#B9F34D]" aria-hidden="true" />
+                    <Bus className={`h-4 w-4 ${hasEligiblePass ? 'text-[#B9F34D]' : 'text-[#5B6862]'}`} aria-hidden="true" />
                     {submitting
                       ? 'Reserving seats...'
-                      : `Reserve ${effectiveSeats} ${effectiveSeats === 1 ? 'Seat' : 'Seats'}`}
+                      : !hasEligiblePass
+                        ? 'Get a venue pass to reserve'
+                        : `Reserve ${effectiveSeats} ${effectiveSeats === 1 ? 'Seat' : 'Seats'}`}
                   </button>
                 </div>
               )}

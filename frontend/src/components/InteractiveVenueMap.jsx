@@ -7,9 +7,12 @@ import {
 } from '../utils/formatters';
 import StatusPill from './StatusPill';
 
-function getPinColors(status, isSelected) {
+function getPinColors(status, isSelected, isStale = false) {
   if (isSelected) {
     return { fill: '#142D25', stroke: '#B9F34D', text: '#FFFFFF' };
+  }
+  if (isStale) {
+    return { fill: '#FDF9EC', stroke: '#B58B2A', text: '#5C4612' };
   }
   if (status === 'Optimal') {
     return { fill: '#B9F34D', stroke: '#142D25', text: '#142D25' };
@@ -92,7 +95,16 @@ export default function InteractiveVenueMap({ venue }) {
 
             {venue.accessPoints.map((point) => {
               const isSelected = point.id === activePoint.id;
-              const colors = getPinColors(point.status, isSelected);
+              const isStale = Boolean(point.isStale);
+              const colors = getPinColors(point.status, isSelected, isStale);
+              const statusLabel = isStale
+                ? 'Stale Telemetry'
+                : point.friendlyLabel || getFriendlyQueueLabel(point.status);
+              const pinSubtext = point.closed
+                ? 'Closed'
+                : isStale
+                  ? 'Stale data'
+                  : `${point.waitMinutes}m wait`;
               return (
                 <g
                   key={point.id}
@@ -102,7 +114,7 @@ export default function InteractiveVenueMap({ venue }) {
                   style={{ cursor: 'pointer' }}
                   role="button"
                   tabIndex={0}
-                  aria-label={`${point.name}, ${getFriendlyQueueLabel(point.status)}, ${point.closed ? 'temporarily unavailable' : `${point.waitMinutes} minutes wait`}`}
+                  aria-label={`${point.name}, ${statusLabel}, ${point.closed ? 'temporarily unavailable' : isStale ? 'outdated telemetry' : `${point.waitMinutes} minutes wait`}`}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
@@ -141,7 +153,7 @@ export default function InteractiveVenueMap({ venue }) {
                     fontWeight="600"
                     fill={colors.text}
                   >
-                    {point.closed ? 'Closed' : `${point.waitMinutes}m wait`}
+                    {pinSubtext}
                   </text>
                 </g>
               );
@@ -155,7 +167,7 @@ export default function InteractiveVenueMap({ venue }) {
             </span>
             <span className="inline-flex items-center gap-1.5">
               <span className="h-3 w-3 rounded-sm border border-[#B58B2A] bg-[#FDF9EC]" aria-hidden="true" />
-              Moderate Queue
+              Moderate / Stale
             </span>
             <span className="inline-flex items-center gap-1.5">
               <span className="h-3 w-3 rounded-sm border border-[#B54B34] bg-[#FDF3F0]" aria-hidden="true" />
@@ -175,8 +187,12 @@ export default function InteractiveVenueMap({ venue }) {
                 </h3>
               </div>
               <StatusPill
-                label={getFriendlyQueueLabel(activePoint.status)}
-                tone={getQueueTone(activePoint.status)}
+                label={
+                  activePoint.isStale
+                    ? 'Stale Telemetry'
+                    : activePoint.friendlyLabel || getFriendlyQueueLabel(activePoint.status)
+                }
+                tone={activePoint.isStale ? 'moderate' : getQueueTone(activePoint.status)}
               />
             </div>
 
@@ -184,7 +200,11 @@ export default function InteractiveVenueMap({ venue }) {
               <div>
                 <span className="block text-xs text-[#46534D]">Est. Wait Time</span>
                 <span className="font-display text-lg font-bold text-[#142D25]">
-                  {activePoint.closed ? 'Closed' : `${activePoint.waitMinutes} mins`}
+                  {activePoint.closed
+                    ? 'Closed'
+                    : activePoint.isStale
+                      ? `Stale (${activePoint.waitMinutes}m old)`
+                      : `${activePoint.waitMinutes} mins`}
                 </span>
               </div>
               <div>
@@ -199,19 +219,23 @@ export default function InteractiveVenueMap({ venue }) {
               <p className="flex items-start gap-2">
                 <CheckCircle2
                   className={`mt-0.5 h-4 w-4 shrink-0 ${
-                    activePoint.eligible && !activePoint.closed && !activePoint.restricted
-                      ? 'text-[#142D25]'
-                      : 'text-[#7A2A18]'
+                    activePoint.isStale
+                      ? 'text-[#7A2A18]'
+                      : activePoint.eligible && !activePoint.closed && !activePoint.restricted
+                        ? 'text-[#142D25]'
+                        : 'text-[#7A2A18]'
                   }`}
                   strokeWidth={1.75}
                   aria-hidden="true"
                 />
                 <span>
-                  {activePoint.closed || activePoint.restricted
-                    ? 'Unavailable for regular guest entry.'
-                    : activePoint.eligible
-                      ? 'Your pass works at this entrance.'
-                      : 'Best for other ticket zones.'}
+                  {activePoint.isStale
+                    ? 'Telemetry is outdated (>15 mins) — excluded from active recommendations.'
+                    : activePoint.closed || activePoint.restricted
+                      ? 'Unavailable for regular guest entry.'
+                      : activePoint.eligible
+                        ? 'Your pass works at this entrance.'
+                        : 'Best for other ticket zones.'}
                 </span>
               </p>
               <p className="flex items-start gap-2">
