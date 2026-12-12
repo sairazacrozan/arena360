@@ -5,9 +5,11 @@ explicit demonstration identity headers (`X-Demo-Role` and `X-Demo-Actor-Id`)
 and enforce strict role and resource-ownership checks on the backend.
 """
 from dataclasses import dataclass
-from fastapi import Header, HTTPException, status
+from fastapi import Depends, Header, HTTPException, status
+from app.config import get_settings
 
 ALLOWED_DEMO_ROLES = {"visitor", "vendor", "runner", "admin"}
+LOCAL_DEV_ENVIRONMENTS = {"development", "dev", "test", "local"}
 
 
 @dataclass(frozen=True)
@@ -35,3 +37,20 @@ def require_demo_actor(
         )
 
     return DemoActor(role=role, actor_id=actor_id)
+
+
+def require_demo_admin_mutation(
+    actor: DemoActor = Depends(require_demo_actor),
+) -> DemoActor:
+    settings = get_settings()
+    if settings.environment.lower() not in LOCAL_DEV_ENVIRONMENTS or not settings.enable_demo_mutations:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Demonstration gate mutations are restricted to local development environments.",
+        )
+    if actor.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Administrator role is required for GateFlow operational updates.",
+        )
+    return actor

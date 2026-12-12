@@ -28,6 +28,9 @@ class Settings(BaseSettings):
     dev_database_url_unpooled: str | None = None
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
     environment: str = "development"
+    enable_demo_mutations: bool = True
+    gateflow_stale_telemetry_mins: int = 15
+    gateflow_allocation_ttl_mins: int = 5
 
     @property
     def effective_database_url(self) -> str:

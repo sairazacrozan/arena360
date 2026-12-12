@@ -1,39 +1,230 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
-  Bus,
+  CheckCircle2,
   Clock,
   DoorOpen,
+  Minus,
+  Plus,
+  RefreshCw,
+  RotateCcw,
   Shield,
+  Sliders,
+  TrendingUp,
   UserCheck,
   Users,
   UtensilsCrossed,
+  Zap,
 } from 'lucide-react';
 import {
   Area,
   AreaChart,
+  Bar,
+  BarChart,
   CartesianGrid,
+  Legend,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from 'recharts';
-import BackendPendingNotice from '../components/BackendPendingNotice';
 import StatCard from '../components/StatCard';
 import StatusPill from '../components/StatusPill';
 import VenueSelector from '../components/VenueSelector';
 import { useVenue } from '../hooks/useVenue';
+import { apiClient } from '../services/apiClient';
 import { formatNumber } from '../utils/formatters';
 
-function getQueueTone(status) {
-  if (status === 'Optimal') return 'optimal';
-  if (status === 'Moderate') return 'moderate';
+const DEMO_ADMIN_ACTOR = { role: 'admin', actorId: 'demo-admin-1' };
+
+function getCongestionTone(level) {
+  if (level === 'low') return 'optimal';
+  if (level === 'moderate') return 'moderate';
+  if (level === 'unavailable') return 'normal';
   return 'attention';
+}
+
+function formatSnapshotTime(isoString) {
+  try {
+    return new Intl.DateTimeFormat('en-IN', {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      timeZone: 'Asia/Kolkata',
+    }).format(new Date(isoString));
+  } catch {
+    return isoString;
+  }
 }
 
 export default function AdminCommandCenterPage() {
   const { selectedVenue } = useVenue();
-  const { admin, vendorBoard, runnerDispatches } = selectedVenue.operations;
+  const { vendorBoard, runnerDispatches } = selectedVenue.operations;
+
+  const [gateFlow, setGateFlow] = useState(null);
+  const [alerts, setAlerts] = useState([]);
+  const [selectedSimGateId, setSelectedSimGateId] = useState('');
+  const [isLoading, setIsLoading] = useState(false);
+  const [isMutating, setIsMutating] = useState(false);
+  const [errorMessage, setErrorMessage] = useState('');
+  const [actionFeedback, setActionFeedback] = useState('');
+
+  const venueId = selectedVenue.id;
+
+  const loadAdminGateFlow = useCallback(
+    async ({ silent = false } = {}) => {
+      if (!venueId) return;
+      if (!silent) {
+        setIsLoading(true);
+      }
+      setErrorMessage('');
+      try {
+        const [flowResp, alertsResp] = await Promise.all([
+          apiClient.getVenueGateFlow(venueId),
+          apiClient.getCongestionAlerts(venueId, false),
+        ]);
+        setGateFlow(flowResp);
+        setAlerts(alertsResp);
+      } catch (err) {
+        setErrorMessage(
+          err?.message ||
+            'Unable to load GateFlow admin telemetry from the backend.'
+        );
+      } finally {
+        if (!silent) {
+          setIsLoading(false);
+        }
+      }
+    },
+    [venueId]
+  );
+
+  useEffect(() => {
+    const startTimer = window.setTimeout(() => {
+      loadAdminGateFlow();
+    }, 0);
+    const pollTimer = window.setInterval(() => {
+      loadAdminGateFlow({ silent: true });
+    }, 10000);
+    return () => {
+      window.clearTimeout(startTimer);
+      window.clearInterval(pollTimer);
+    };
+  }, [loadAdminGateFlow]);
+
+  const gates = useMemo(() => gateFlow?.gates || [], [gateFlow]);
+
+  const activeSimGateId = useMemo(() => {
+    if (gates.some((g) => g.id === selectedSimGateId)) {
+      return selectedSimGateId;
+    }
+    return gates[0]?.id || '';
+  }, [gates, selectedSimGateId]);
+
+  const runSimulationAction = async (payload) => {
+    if (!selectedVenue?.id || isMutating) return;
+    setIsMutating(true);
+    setErrorMessage('');
+    setActionFeedback('');
+    try {
+      const resp = await apiClient.simulateVenueQueues(
+        selectedVenue.id,
+        payload,
+        DEMO_ADMIN_ACTOR
+      );
+      setGateFlow(resp.gateflow);
+      setAlerts(resp.gateflow.alerts || []);
+      setActionFeedback(resp.message);
+    } catch (err) {
+      setErrorMessage(err?.message || 'Simulation action failed.');
+    } finally {
+      setIsMutating(false);
+    }
+  };
+
+  const handleGatePatch = async (gateId, patchBody, feedbackLabel) => {
+    if (isMutating) return;
+    setIsMutating(true);
+    setErrorMessage('');
+    setActionFeedback('');
+    try {
+      const updatedFlow = await apiClient.updateAdminGate(
+        gateId,
+        patchBody,
+        DEMO_ADMIN_ACTOR
+      );
+      setGateFlow(updatedFlow);
+      setAlerts(updatedFlow.alerts || []);
+      setActionFeedback(feedbackLabel);
+    } catch (err) {
+      setErrorMessage(err?.message || 'Unable to update gate configuration.');
+    } finally {
+      setIsMutating(false);
+    }
+  };
+
+  const handleAcknowledgeAlert = async (alertId) => {
+    if (isMutating) return;
+    setIsMutating(true);
+    setErrorMessage('');
+    try {
+      const updatedAlert = await apiClient.acknowledgeCongestionAlert(
+        alertId,
+        DEMO_ADMIN_ACTOR
+      );
+      setAlerts((prev) =>
+        prev.map((a) => (a.id === updatedAlert.id ? updatedAlert : a))
+      );
+      setActionFeedback('Alert acknowledged (local demonstration session).');
+    } catch (err) {
+      setErrorMessage(err?.message || 'Failed to acknowledge alert.');
+    } finally {
+      setIsMutating(false);
+    }
+  };
+
+  const summary = gateFlow?.summary || {
+    total_waiting: 0,
+    average_wait_minutes: null,
+    open_gates_count: 0,
+    closed_gates_count: 0,
+    stale_gates_count: 0,
+    active_alerts_count: 0,
+    congestion_distribution: { low: 0, moderate: 0, high: 0, critical: 0, unavailable: 0 },
+  };
+
+  const comparisonChartData = useMemo(
+    () =>
+      gates.map((g) => ({
+        name: g.short_name,
+        queue: g.effective_queue_length,
+        waitMins: g.estimated_wait_minutes ?? 0,
+      })),
+    [gates]
+  );
+
+  const historyChartData = useMemo(() => {
+    const snaps = gateFlow?.recent_snapshots || [];
+    const byTime = new Map();
+    for (const s of snaps) {
+      const label = formatSnapshotTime(s.recorded_at);
+      if (!byTime.has(label)) {
+        byTime.set(label, { time: label, totalQueue: 0, avgWait: 0, count: 0 });
+      }
+      const row = byTime.get(label);
+      row.totalQueue += s.queue_length;
+      row.avgWait += s.estimated_wait_minutes;
+      row.count += 1;
+    }
+    return Array.from(byTime.values()).map((r) => ({
+      time: r.time,
+      totalQueue: r.totalQueue,
+      avgWait: r.count > 0 ? Math.round(r.avgWait / r.count) : 0,
+    }));
+  }, [gateFlow]);
+
+  const activeSimGate = gates.find((g) => g.id === activeSimGateId) || null;
 
   return (
     <div className="space-y-6">
@@ -46,138 +237,539 @@ export default function AdminCommandCenterPage() {
                 Venue Admin Command Center
               </span>
               <span className="rounded border border-[#2B5246] bg-[#19382E] px-2 py-0.5 text-[11px] font-medium text-[#C6D5CE]">
-                GateFlow + SeatServe Telemetry (Simulated)
+                GateFlow Simulated Telemetry · Non-ML Deterministic Engine
               </span>
             </div>
             <h1 className="mt-2 font-display text-2xl font-bold tracking-tight sm:text-3xl">
               {selectedVenue.name} — Operations
             </h1>
             <p className="mt-1 text-xs text-[#C6D5CE] sm:text-sm">
-              {selectedVenue.eventTitle} · {selectedVenue.typeLabel} entry congestion & food delivery overview
+              {selectedVenue.eventTitle} · Local development demonstration controls
             </p>
           </div>
 
-          <div className="rounded-lg border border-[#25473C] bg-[#19382E] px-4 py-3 text-xs">
-            <p className="font-semibold text-[#B9F34D]">Operations Role Preview</p>
-            <p className="mt-0.5 text-[#DCE6E1]">Admin view (UI preview, no auth)</p>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => loadAdminGateFlow()}
+              disabled={isLoading || isMutating}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-[#3B6658] bg-[#19382E] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#224B3E] cursor-pointer disabled:opacity-60"
+            >
+              <RefreshCw
+                className={`h-4 w-4 ${isLoading ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />
+              Refresh
+            </button>
           </div>
         </div>
       </section>
 
-      <div className="rounded-xl border border-[#E3E6E1] bg-white p-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E3E6E1] bg-white p-4">
         <VenueSelector compact />
+        <div className="flex flex-wrap gap-2 text-xs">
+          {Object.entries(summary.congestion_distribution).map(([lvl, cnt]) => (
+            <span
+              key={lvl}
+              className="rounded-md border border-[#E3E6E1] bg-[#FAFAF7] px-2.5 py-1 font-medium capitalize text-[#18221D]"
+            >
+              {lvl}: <strong>{cnt}</strong>
+            </span>
+          ))}
+        </div>
       </div>
+
+      {errorMessage ? (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E8C5BA] bg-[#FDF3F0] p-4 text-sm text-[#7A2A18]"
+        >
+          <span className="inline-flex items-center gap-2 font-medium">
+            <AlertTriangle className="h-5 w-5 shrink-0" aria-hidden="true" />
+            {errorMessage}
+          </span>
+          <button
+            type="button"
+            onClick={() => loadAdminGateFlow()}
+            className="min-h-[40px] rounded-lg bg-[#7A2A18] px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
+          >
+            Retry
+          </button>
+        </div>
+      ) : null}
+
+      {actionFeedback ? (
+        <div
+          role="status"
+          className="flex items-center justify-between gap-3 rounded-xl border border-[#C9DEC3] bg-[#F1FCE0] px-4 py-3 text-xs font-semibold text-[#142D25]"
+        >
+          <span>{actionFeedback}</span>
+          <button
+            type="button"
+            onClick={() => setActionFeedback('')}
+            className="underline cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      ) : null}
 
       {/* KPIs */}
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
-          label="Venue Occupancy"
-          value={`${admin.occupancyPercent}%`}
-          hint={`${formatNumber(admin.occupancyCount)} / ${formatNumber(admin.capacity)} guests (Demo)`}
+          label="Total People Waiting"
+          value={formatNumber(summary.total_waiting)}
+          hint="Includes temporary GateFlow route holds (Demo)"
           icon={Users}
           accent
         />
         <StatCard
-          label="GateFlow Avg. Wait"
-          value={`${admin.avgEntryWaitMins} mins`}
-          hint={`${admin.congestionAlerts.length} active congestion alert(s)`}
+          label="Average Est. Wait"
+          value={
+            summary.average_wait_minutes === null
+              ? 'Unavailable'
+              : `${summary.average_wait_minutes} mins`
+          }
+          hint="Deterministic queue/capacity estimate"
           icon={Clock}
         />
         <StatCard
-          label="SeatServe Active Orders"
-          value={formatNumber(admin.activeSeatServeOrders)}
-          hint={`Avg prep ${admin.avgOrderPrepMins} mins (Sample)`}
-          icon={UtensilsCrossed}
+          label="Entrances Open / Closed"
+          value={`${summary.open_gates_count} Open · ${summary.closed_gates_count} Closed`}
+          hint={`${summary.stale_gates_count} with delayed telemetry`}
+          icon={DoorOpen}
         />
         <StatCard
-          label="Shuttle Occupancy"
-          value={`${admin.shuttleOccupancyPercent}%`}
-          hint={`${formatNumber(admin.shuttleBookedSeats)} / ${formatNumber(admin.shuttleTotalSeats)} reserved seats`}
-          icon={Bus}
+          label="Active Congestion Alerts"
+          value={formatNumber(alerts.length)}
+          hint="Auto-deduplicated by gate & condition"
+          icon={AlertTriangle}
         />
       </div>
 
-      {/* Prominent Dual Operational Pillars: GateFlow Alerts & Staffing vs. SeatServe Operations */}
+      {/* Telemetry Simulator & Counter Controls */}
+      <section className="space-y-4 rounded-xl border border-[#E3E6E1] bg-white p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Sliders className="h-4 w-4 text-[#142D25]" aria-hidden="true" />
+            <h2 className="font-display text-base font-bold text-[#18221D]">
+              Demonstration Telemetry Simulator &amp; Counter Controls
+            </h2>
+          </div>
+          <span className="rounded border border-[#E6D5A7] bg-[#FDF9EC] px-2.5 py-1 text-[11px] font-semibold text-[#5C4612]">
+            Simulated Demo Controls (Local Dev Only)
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-[#E3E6E1] bg-[#FAFAF7] p-3.5">
+          <div className="flex items-center gap-2">
+            <label
+              htmlFor="admin-sim-gate-select"
+              className="text-xs font-semibold text-[#18221D]"
+            >
+              Target Gate:
+            </label>
+            <select
+              id="admin-sim-gate-select"
+              value={activeSimGateId}
+              onChange={(e) => setSelectedSimGateId(e.target.value)}
+              className="min-h-[40px] rounded-lg border border-[#D8DED9] bg-white px-3 text-xs font-semibold text-[#18221D]"
+            >
+              {gates.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.short_name} ({g.effective_queue_length} queued · {g.wait_display})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <button
+            type="button"
+            disabled={isMutating || !activeSimGateId}
+            onClick={() =>
+              runSimulationAction({
+                action: 'crowd_surge',
+                gate_id: activeSimGateId,
+                surge_guests: 120,
+              })
+            }
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#7A2A18] px-3.5 py-2 text-xs font-semibold text-white hover:opacity-90 cursor-pointer disabled:opacity-50"
+          >
+            <Zap className="h-3.5 w-3.5" aria-hidden="true" />
+            Simulate Crowd Surge (+120)
+          </button>
+
+          <button
+            type="button"
+            disabled={isMutating}
+            onClick={() =>
+              runSimulationAction({
+                action: 'redistribute',
+                shift_guests: 40,
+              })
+            }
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#142D25] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#1E4337] cursor-pointer disabled:opacity-50"
+          >
+            Simulate Crowd Redistribution (40)
+          </button>
+
+          <button
+            type="button"
+            disabled={isMutating || !activeSimGateId}
+            onClick={() =>
+              runSimulationAction({
+                action: 'stale_telemetry',
+                gate_id: activeSimGateId,
+              })
+            }
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#D8DED9] bg-white px-3 py-2 text-xs font-semibold text-[#18221D] hover:bg-[#F2F4F0] cursor-pointer disabled:opacity-50"
+          >
+            Simulate Stale Telemetry
+          </button>
+
+          <button
+            type="button"
+            disabled={isMutating}
+            onClick={() => runSimulationAction({ action: 'reset' })}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#D8DED9] bg-white px-3 py-2 text-xs font-semibold text-[#18221D] hover:bg-[#F2F4F0] cursor-pointer disabled:opacity-50"
+          >
+            <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+            Reset Demo Telemetry
+          </button>
+        </div>
+
+        {activeSimGate ? (
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="font-semibold text-[#526059]">Quick adjust {activeSimGate.short_name}:</span>
+            <button
+              type="button"
+              disabled={isMutating}
+              onClick={() =>
+                runSimulationAction({
+                  action: 'adjust_gate',
+                  gate_id: activeSimGate.id,
+                  queue_delta: 30,
+                })
+              }
+              className="min-h-[36px] rounded border border-[#D8DED9] bg-[#FAFAF7] px-2.5 py-1 font-medium hover:bg-white cursor-pointer"
+            >
+              +30 Queue
+            </button>
+            <button
+              type="button"
+              disabled={isMutating}
+              onClick={() =>
+                runSimulationAction({
+                  action: 'adjust_gate',
+                  gate_id: activeSimGate.id,
+                  queue_delta: -30,
+                })
+              }
+              className="min-h-[36px] rounded border border-[#D8DED9] bg-[#FAFAF7] px-2.5 py-1 font-medium hover:bg-white cursor-pointer"
+            >
+              -30 Queue
+            </button>
+            <button
+              type="button"
+              disabled={isMutating}
+              onClick={() =>
+                runSimulationAction({
+                  action: 'adjust_gate',
+                  gate_id: activeSimGate.id,
+                  arrival_rate_per_min: Math.round((activeSimGate.estimated_arrival_rate + 3) * 10) / 10,
+                })
+              }
+              className="min-h-[36px] rounded border border-[#D8DED9] bg-[#FAFAF7] px-2.5 py-1 font-medium hover:bg-white cursor-pointer"
+            >
+              +3/m Arrival ({activeSimGate.estimated_arrival_rate}/m)
+            </button>
+            <button
+              type="button"
+              disabled={isMutating}
+              onClick={() =>
+                runSimulationAction({
+                  action: 'adjust_gate',
+                  gate_id: activeSimGate.id,
+                  processing_rate_per_counter: Math.min(20, Math.round((activeSimGate.processing_rate_per_counter + 2) * 10) / 10),
+                })
+              }
+              className="min-h-[36px] rounded border border-[#D8DED9] bg-[#FAFAF7] px-2.5 py-1 font-medium hover:bg-white cursor-pointer"
+            >
+              +2/m Counter Rate ({activeSimGate.processing_rate_per_counter}/m)
+            </button>
+          </div>
+        ) : null}
+
+        {/* Per-Gate Counter & Open/Close Management */}
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[680px] text-left text-xs">
+            <thead>
+              <tr className="border-b border-[#E3E6E1] text-[#526059]">
+                <th className="pb-2 font-medium">Gate</th>
+                <th className="pb-2 font-medium">Queue / Cap</th>
+                <th className="pb-2 font-medium">Est. Wait</th>
+                <th className="pb-2 font-medium">5m / 15m / 30m Forecast</th>
+                <th className="pb-2 font-medium">Counters</th>
+                <th className="pb-2 font-medium">Status</th>
+                <th className="pb-2 font-medium">Action</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#E3E6E1]">
+              {gates.map((gate) => {
+                const f5 = gate.forecasts.find((f) => f.horizon_minutes === 5);
+                const f15 = gate.forecasts.find((f) => f.horizon_minutes === 15);
+                const f30 = gate.forecasts.find((f) => f.horizon_minutes === 30);
+                return (
+                  <tr key={gate.id}>
+                    <td className="py-3 font-semibold text-[#18221D]">
+                      {gate.short_name}
+                      <span className="block text-[11px] font-normal text-[#526059]">
+                        {gate.forecast_confidence} conf · {gate.is_stale ? 'Stale' : 'Fresh'}
+                      </span>
+                    </td>
+                    <td className="py-3 text-[#18221D]">
+                      {gate.effective_queue_length} / {gate.queue_capacity}
+                    </td>
+                    <td className="py-3 font-semibold text-[#142D25]">{gate.wait_display}</td>
+                    <td className="py-3 text-[#46534D]">
+                      {f5?.predicted_queue_length ?? '-'} / {f15?.predicted_queue_length ?? '-'} / {f30?.predicted_queue_length ?? '-'}
+                    </td>
+                    <td className="py-3">
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          aria-label={`Decrease active counters for ${gate.short_name}`}
+                          disabled={isMutating || gate.open_counters <= 0}
+                          onClick={() =>
+                            handleGatePatch(
+                              gate.id,
+                              { open_counters: gate.open_counters - 1 },
+                              `Decreased counters at ${gate.short_name}.`
+                            )
+                          }
+                          className="flex h-8 w-8 items-center justify-center rounded border border-[#D8DED9] bg-white cursor-pointer disabled:opacity-40"
+                        >
+                          <Minus className="h-3.5 w-3.5" />
+                        </button>
+                        <span className="min-w-[3rem] text-center font-semibold">
+                          {gate.open_counters}/{gate.total_counters}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label={`Increase active counters for ${gate.short_name}`}
+                          disabled={isMutating || gate.open_counters >= gate.total_counters}
+                          onClick={() =>
+                            handleGatePatch(
+                              gate.id,
+                              { open_counters: gate.open_counters + 1 },
+                              `Opened additional counter at ${gate.short_name}.`
+                            )
+                          }
+                          className="flex h-8 w-8 items-center justify-center rounded bg-[#142D25] text-white cursor-pointer disabled:opacity-40"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </td>
+                    <td className="py-3">
+                      <StatusPill
+                        label={gate.friendly_congestion_label}
+                        tone={getCongestionTone(gate.congestion_level)}
+                      />
+                    </td>
+                    <td className="py-3">
+                      <button
+                        type="button"
+                        disabled={isMutating}
+                        onClick={() =>
+                          handleGatePatch(
+                            gate.id,
+                            {
+                              operating_status:
+                                gate.operating_status === 'Closed' ? 'Optimal' : 'Closed',
+                            },
+                            `${gate.short_name} marked ${
+                              gate.operating_status === 'Closed' ? 'Open' : 'Closed'
+                            }.`
+                          )
+                        }
+                        className="min-h-[36px] rounded border border-[#D8DED9] bg-white px-2.5 py-1 font-semibold text-[#18221D] hover:bg-[#FAFAF7] cursor-pointer disabled:opacity-50"
+                      >
+                        {gate.operating_status === 'Closed' ? 'Reopen' : 'Close'}
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* Alerts + Suggestions + Charts */}
       <div className="grid gap-6 lg:grid-cols-12">
-        {/* GateFlow Congestion Alerts & Entrance Status */}
+        {/* Active Congestion Alerts with Acknowledge */}
         <section className="space-y-4 rounded-xl border border-[#E3E6E1] bg-white p-5 lg:col-span-6">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
-              <DoorOpen className="h-4 w-4 text-[#142D25]" strokeWidth={1.75} />
+              <AlertTriangle className="h-4 w-4 text-[#7A2A18]" strokeWidth={1.75} />
               <h2 className="font-display text-base font-bold text-[#18221D]">
-                GateFlow — Entry Congestion & Alerts
+                Active Congestion Alerts ({alerts.length})
               </h2>
             </div>
-            <span className="rounded border border-[#E3E6E1] bg-[#FAFAF7] px-2 py-0.5 text-[11px] font-medium text-[#526059]">
-              Simulated
-            </span>
+            <span className="text-[11px] text-[#526059]">Deduplicated</span>
           </div>
 
-          {/* Administrator Congestion Alerts */}
-          <div className="space-y-2.5">
-            {admin.congestionAlerts.map((alert) => (
-              <div
-                key={alert.id}
-                className="rounded-lg border border-[#E8C5BA] bg-[#FDF3F0] p-3.5 text-xs"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 font-semibold text-[#7A2A18]">
-                    <AlertTriangle className="h-3.5 w-3.5" strokeWidth={2} />
-                    {alert.title}
-                  </span>
-                  <StatusPill label={alert.severity} tone="attention" />
+          {alerts.length === 0 ? (
+            <div className="rounded-lg border border-dashed border-[#D8DED9] bg-[#FAFAF7] p-6 text-center text-xs text-[#526059]">
+              No active congestion alerts for {selectedVenue.name}.
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {alerts.map((alert) => (
+                <div
+                  key={alert.id}
+                  className="rounded-lg border border-[#E8C5BA] bg-[#FDF3F0] p-3.5 text-xs"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-[#7A2A18]">
+                      <AlertTriangle className="h-3.5 w-3.5" strokeWidth={2} />
+                      {alert.title}
+                    </span>
+                    <StatusPill label={alert.severity} tone="attention" />
+                  </div>
+                  <p className="mt-1 text-[#35433D]">{alert.detail}</p>
+                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-[#E8C5BA]/60 pt-2">
+                    <span className="text-[11px] text-[#526059]">
+                      {alert.timestamp_label}
+                    </span>
+                    {alert.is_acknowledged ? (
+                      <span className="inline-flex items-center gap-1 font-semibold text-[#142D25]">
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        Acknowledged ({alert.acknowledged_by})
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={isMutating}
+                        onClick={() => handleAcknowledgeAlert(alert.id)}
+                        className="min-h-[36px] rounded bg-[#142D25] px-3 py-1 font-semibold text-white hover:bg-[#1E4337] cursor-pointer disabled:opacity-50"
+                      >
+                        Acknowledge
+                      </button>
+                    )}
+                  </div>
                 </div>
-                <p className="mt-1 text-[#35433D]">{alert.detail}</p>
-                <p className="mt-1 text-[11px] text-[#526059]">
-                  {alert.entrance} · {alert.timestamp}
-                </p>
-              </div>
-            ))}
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* Administrative Redistribution Suggestions */}
+        <section className="space-y-4 rounded-xl border border-[#E3E6E1] bg-white p-5 lg:col-span-6">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <UserCheck className="h-4 w-4 text-[#142D25]" strokeWidth={1.75} />
+              <h2 className="font-display text-base font-bold text-[#18221D]">
+                Staff &amp; Redistribution Advisor
+              </h2>
+            </div>
+            <span className="text-[11px] text-[#526059]">Advisory Only</span>
           </div>
 
-          {/* Monitored Entrances */}
-          <div className="space-y-2 pt-1">
-            <p className="text-xs font-semibold uppercase tracking-wider text-[#526059]">
-              Monitored Entrances
-            </p>
-            {selectedVenue.accessPoints.map((point) => (
-              <div
-                key={point.id}
-                className="flex items-center justify-between rounded-lg border border-[#E3E6E1] bg-[#FAFAF7] px-3.5 py-2.5"
-              >
-                <div>
-                  <p className="text-sm font-semibold text-[#18221D]">{point.name}</p>
-                  <p className="text-xs text-[#526059]">
-                    {point.openCounters} · {point.queueDepth} queued
-                  </p>
+          {(gateFlow?.suggestions || []).length === 0 ? (
+            <div className="rounded-lg border border-dashed border-[#D8DED9] bg-[#FAFAF7] p-6 text-center text-xs text-[#526059]">
+              Gate loads are balanced; no counter changes suggested right now.
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {gateFlow.suggestions.map((sug) => (
+                <div
+                  key={sug.id}
+                  className="rounded-lg border border-[#E3E6E1] bg-[#FAFAF7] p-3.5 text-xs"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-[#18221D]">{sug.title}</span>
+                    <StatusPill
+                      label={`${sug.priority} Priority`}
+                      tone={sug.priority === 'High' ? 'attention' : 'moderate'}
+                    />
+                  </div>
+                  <p className="mt-1 text-[#35433D]">{sug.detail}</p>
                 </div>
-                <div className="flex items-center gap-2.5">
-                  <span className="font-display text-sm font-bold text-[#18221D]">
-                    {point.waitMinutes}m
-                  </span>
-                  <StatusPill label={point.status} tone={getQueueTone(point.status)} />
-                </div>
-              </div>
-            ))}
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* Recharts Comparison & Historical Queue Trends */}
+      <div className="grid gap-6 lg:grid-cols-12">
+        <section className="rounded-xl border border-[#E3E6E1] bg-white p-5 lg:col-span-6">
+          <div className="flex items-center gap-2">
+            <TrendingUp className="h-4 w-4 text-[#142D25]" />
+            <h2 className="font-display text-base font-bold text-[#18221D]">
+              Gate Queue &amp; Wait Comparison (Simulated)
+            </h2>
+          </div>
+          <div className="mt-4 h-60 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={comparisonChartData} margin={{ top: 10, right: 12, left: 0, bottom: 0 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#E3E6E1" vertical={false} />
+                <XAxis dataKey="name" tick={{ fill: '#526059', fontSize: 11 }} />
+                <YAxis tick={{ fill: '#526059', fontSize: 11 }} />
+                <Tooltip />
+                <Legend wrapperStyle={{ fontSize: '12px' }} />
+                <Bar dataKey="queue" name="Queued Guests" fill="#142D25" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="waitMins" name="Est. Wait (m)" fill="#B9F34D" radius={[4, 4, 0, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
           </div>
         </section>
 
-        {/* SeatServe Food Delivery Operations */}
-        <section className="space-y-4 rounded-xl border border-[#E3E6E1] bg-white p-5 lg:col-span-6">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <UtensilsCrossed className="h-4 w-4 text-[#142D25]" strokeWidth={1.75} />
-              <h2 className="font-display text-base font-bold text-[#18221D]">
-                SeatServe — Food Delivery Operations
-              </h2>
-            </div>
-            <span className="rounded border border-[#E3E6E1] bg-[#FAFAF7] px-2 py-0.5 text-[11px] font-medium text-[#526059]">
-              Simulated
-            </span>
+        <section className="rounded-xl border border-[#E3E6E1] bg-white p-5 lg:col-span-6">
+          <div className="flex items-center gap-2">
+            <Activity className="h-4 w-4 text-[#142D25]" />
+            <h2 className="font-display text-base font-bold text-[#18221D]">
+              Historical Queue Trend (Neon Snapshots)
+            </h2>
           </div>
+          <div className="mt-4 h-60 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={historyChartData} margin={{ top: 10, right: 12, left: 0, bottom: 0 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#E3E6E1" vertical={false} />
+                <XAxis dataKey="time" tick={{ fill: '#526059', fontSize: 11 }} />
+                <YAxis tick={{ fill: '#526059', fontSize: 11 }} />
+                <Tooltip />
+                <Area
+                  type="monotone"
+                  dataKey="totalQueue"
+                  name="Total Queue Snapshot"
+                  stroke="#142D25"
+                  strokeWidth={2}
+                  fill="#B9F34D"
+                  fillOpacity={0.35}
+                />
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
+        </section>
+      </div>
 
+      {/* SeatServe Food Delivery Operations */}
+      <section className="space-y-4 rounded-xl border border-[#E3E6E1] bg-white p-5">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <UtensilsCrossed className="h-4 w-4 text-[#142D25]" strokeWidth={1.75} />
+            <h2 className="font-display text-base font-bold text-[#18221D]">
+              SeatServe — Kitchen &amp; Runner Overview (Demo)
+            </h2>
+          </div>
+        </div>
+
+        <div className="grid gap-6 lg:grid-cols-2">
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[440px] text-left text-xs">
+            <table className="w-full min-w-[400px] text-left text-xs">
               <thead>
                 <tr className="border-b border-[#E3E6E1] text-[#526059]">
                   <th className="pb-2 font-medium">Order</th>
@@ -204,10 +796,7 @@ export default function AdminCommandCenterPage() {
             </table>
           </div>
 
-          <div className="space-y-2 border-t border-[#E3E6E1] pt-3">
-            <p className="text-xs font-semibold uppercase tracking-wider text-[#526059]">
-              Active Runner Dispatches
-            </p>
+          <div className="space-y-2">
             {runnerDispatches.map((run) => (
               <div
                 key={run.id}
@@ -225,137 +814,8 @@ export default function AdminCommandCenterPage() {
               </div>
             ))}
           </div>
-        </section>
-      </div>
-
-      {/* Staff & Counter Allocation Recommendations + Arrival Curve + Activity Feed */}
-      <div className="grid gap-6 lg:grid-cols-12">
-        <section className="rounded-xl border border-[#E3E6E1] bg-white p-5 lg:col-span-5">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <UserCheck className="h-4 w-4 text-[#142D25]" strokeWidth={1.75} />
-              <h2 className="font-display text-base font-bold text-[#18221D]">
-                Staff & Counter Allocation
-              </h2>
-            </div>
-            <span className="text-[11px] text-[#526059]">Demo Advisor</span>
-          </div>
-
-          <div className="mt-4 space-y-3">
-            {admin.staffingRecommendations.map((rec) => (
-              <div
-                key={rec.id}
-                className="rounded-lg border border-[#E3E6E1] bg-[#FAFAF7] p-3.5 text-xs"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold text-[#18221D]">{rec.target}</span>
-                  <StatusPill
-                    label={`${rec.priority} Priority`}
-                    tone={rec.priority === 'High' ? 'attention' : 'moderate'}
-                  />
-                </div>
-                <p className="mt-1.5 text-[#35433D]">{rec.action}</p>
-                <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-[#E3E6E1] pt-2">
-                  <span className="font-medium text-[#142D25]">{rec.impact}</span>
-                  <button
-                    type="button"
-                    disabled
-                    title="Staffing dispatch connects in Milestone 2"
-                    className="rounded border border-[#D8DED9] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#526059] cursor-not-allowed"
-                  >
-                    Approve (M2)
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        </section>
-
-        <section className="rounded-xl border border-[#E3E6E1] bg-white p-5 lg:col-span-4">
-          <h2 className="font-display text-base font-bold text-[#18221D]">
-            Guest Arrival Curve (Demo)
-          </h2>
-          <p className="text-xs text-[#526059]">
-            Cumulative guests inside {selectedVenue.name}
-          </p>
-
-          <div className="mt-4 h-56 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart
-                data={admin.arrivalSeries}
-                margin={{ top: 10, right: 10, left: 0, bottom: 0 }}
-              >
-                <CartesianGrid strokeDasharray="3 3" stroke="#E3E6E1" vertical={false} />
-                <XAxis
-                  dataKey="time"
-                  tick={{ fill: '#526059', fontSize: 11 }}
-                  axisLine={{ stroke: '#E3E6E1' }}
-                  tickLine={false}
-                />
-                <YAxis
-                  tick={{ fill: '#526059', fontSize: 11 }}
-                  axisLine={false}
-                  tickLine={false}
-                  tickFormatter={(v) =>
-                    v >= 1000 ? `${(v / 1000).toFixed(1).replace(/\.0$/, '')}k` : String(v)
-                  }
-                />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#FFFFFF',
-                    borderColor: '#E3E6E1',
-                    borderRadius: '8px',
-                    fontSize: '12px',
-                  }}
-                />
-                <Area
-                  type="monotone"
-                  dataKey="guests"
-                  name="Guests Inside"
-                  stroke="#142D25"
-                  strokeWidth={2}
-                  fill="#B9F34D"
-                  fillOpacity={0.35}
-                />
-              </AreaChart>
-            </ResponsiveContainer>
-          </div>
-        </section>
-
-        <section className="rounded-xl border border-[#E3E6E1] bg-white p-5 lg:col-span-3">
-          <div className="flex items-center gap-2">
-            <Activity className="h-4 w-4 text-[#142D25]" strokeWidth={1.75} />
-            <h2 className="font-display text-base font-bold text-[#18221D]">
-              Activity Log
-            </h2>
-          </div>
-
-          <ul className="mt-4 divide-y divide-[#E3E6E1]">
-            {admin.feed.map((entry) => (
-              <li key={entry.id} className="py-3 first:pt-0 last:pb-0">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-semibold uppercase tracking-wider text-[#142D25]">
-                    {entry.area}
-                  </span>
-                  <StatusPill
-                    label={entry.severity}
-                    tone={entry.severity === 'Attention' ? 'attention' : 'normal'}
-                  />
-                </div>
-                <p className="mt-1 text-xs leading-relaxed text-[#18221D]">
-                  {entry.message}
-                </p>
-                <p className="mt-1 text-[11px] text-[#526059]">{entry.timestamp}</p>
-              </li>
-            ))}
-          </ul>
-        </section>
-      </div>
-
-      <BackendPendingNotice
-        title="Live operational algorithms & agentic workflows pending (Milestone 2)"
-        description="Congestion alerts, staffing allocation approvals, and SeatServe dispatch streams are simulated in Milestone 1. Real-time FastAPI + Redis + agentic orchestration connect in Milestone 2."
-      />
+        </div>
+      </section>
     </div>
   );
 }

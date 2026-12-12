@@ -2,6 +2,7 @@ from app.models.gateflow import (
     CongestionAlert,
     EntranceGate,
     GateQueueSnapshot,
+    GateRedistributionAllocation,
     Ticket,
     TicketGateEligibility,
 )
@@ -22,6 +23,7 @@ __all__ = [
     "User",
     "EntranceGate",
     "GateQueueSnapshot",
+    "GateRedistributionAllocation",
     "Ticket",
     "TicketGateEligibility",
     "CongestionAlert",

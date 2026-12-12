@@ -163,4 +163,54 @@ export const apiClient = {
       actor,
     });
   },
+  getVenueGateFlow(venueId, ticketId = null) {
+    const qs = ticketId ? `?ticket_id=${encodeURIComponent(ticketId)}` : '';
+    return requestJson(`/api/venues/${encodeURIComponent(venueId)}/gateflow${qs}`);
+  },
+  getGateForecast(venueId, gateId) {
+    return requestJson(
+      `/api/venues/${encodeURIComponent(venueId)}/gates/${encodeURIComponent(gateId)}/forecast`
+    );
+  },
+  getGateRecommendation(venueId, payload) {
+    return requestJson(
+      `/api/venues/${encodeURIComponent(venueId)}/gate-recommendations`,
+      {
+        method: 'POST',
+        body: payload,
+      }
+    );
+  },
+  getCongestionAlerts(venueId, includeResolved = false) {
+    const qs = includeResolved ? '?include_resolved=true' : '';
+    return requestJson(
+      `/api/venues/${encodeURIComponent(venueId)}/congestion-alerts${qs}`
+    );
+  },
+  updateAdminGate(gateId, payload, actor) {
+    return requestJson(`/api/admin/gates/${encodeURIComponent(gateId)}`, {
+      method: 'PATCH',
+      body: payload,
+      actor,
+    });
+  },
+  simulateVenueQueues(venueId, payload, actor) {
+    return requestJson(
+      `/api/admin/venues/${encodeURIComponent(venueId)}/simulate-queues`,
+      {
+        method: 'POST',
+        body: payload,
+        actor,
+      }
+    );
+  },
+  acknowledgeCongestionAlert(alertId, actor) {
+    return requestJson(
+      `/api/admin/congestion-alerts/${encodeURIComponent(alertId)}/acknowledge`,
+      {
+        method: 'POST',
+        actor,
+      }
+    );
+  },
 };

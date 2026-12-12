@@ -310,7 +310,13 @@ def seed_database(db: Session) -> dict[str, int]:
         db.merge(DeliveryRunner(id=runner["id"], venue_id=venue_id, display_name=runner["display_name"], status="delivering", is_demo=True))
         db.flush()
 
+        now_utc = datetime.now(timezone.utc)
         for g in entry["gates"]:
+            open_cnt = max(0, int(g["open_counters"]))
+            total_rate = float(g["processing_rate_per_min"])
+            per_counter_rate = round(total_rate / open_cnt, 2) if open_cnt > 0 else 6.0
+            base_arrival = round(total_rate * (1.18 if g["operating_status"] in ("High Load", "Busy") else 0.72), 2)
+            queue_cap = max(120, int(g["queue_length"]) + 100) if g["operating_status"] == "High Load" else 280
             db.merge(
                 EntranceGate(
                     id=g["id"],
@@ -322,6 +328,10 @@ def seed_database(db: Session) -> dict[str, int]:
                     queue_length=g["queue_length"],
                     wait_minutes=g["wait_minutes"],
                     processing_rate_per_min=g["processing_rate_per_min"],
+                    processing_rate_per_counter=per_counter_rate,
+                    estimated_arrival_rate=base_arrival,
+                    queue_capacity=queue_cap,
+                    walk_time_mins=2 if g.get("is_recommended") else 4,
                     open_counters=g["open_counters"],
                     total_counters=g["total_counters"],
                     is_accessible=g["is_accessible"],
@@ -330,6 +340,8 @@ def seed_database(db: Session) -> dict[str, int]:
                     map_x=g["map_x"],
                     map_y=g["map_y"],
                     is_recommended=g["is_recommended"],
+                    telemetry_source="simulated_demo",
+                    last_telemetry_at=now_utc,
                     is_demo=True,
                 )
             )
@@ -383,6 +395,9 @@ def seed_database(db: Session) -> dict[str, int]:
                 )
             )
             if existing_snap is None:
+                open_cnt = max(0, int(g["open_counters"]))
+                total_rate = float(g["processing_rate_per_min"])
+                base_arrival = round(total_rate * (1.18 if g["operating_status"] in ("High Load", "Busy") else 0.72), 2)
                 db.add(
                     GateQueueSnapshot(
                         venue_id=venue_id,
@@ -390,22 +405,30 @@ def seed_database(db: Session) -> dict[str, int]:
                         queue_length=g["queue_length"],
                         estimated_wait_minutes=g["wait_minutes"],
                         processing_rate_per_min=g["processing_rate_per_min"],
+                        arrival_rate_per_min=base_arrival,
+                        active_counters=open_cnt,
+                        telemetry_source="simulated_demo",
                         recorded_at=DEMO_TIMESTAMP,
                         is_demo=True,
                     )
                 )
 
         for al in entry["alerts"]:
+            alert_type = "critical_congestion" if al["severity"] == "High Load" else "rising_trend"
+            dedup_key = f"{venue_id}:{al['gate_id']}:{alert_type}" if al.get("gate_id") else None
             db.merge(
                 CongestionAlert(
                     id=al["id"],
                     venue_id=venue_id,
                     gate_id=al["gate_id"],
+                    alert_type=alert_type,
+                    dedup_key=dedup_key,
                     title=al["title"],
                     severity=al["severity"],
                     detail=al["detail"],
                     timestamp_label=al["timestamp_label"],
                     is_active=True,
+                    is_acknowledged=False,
                     is_demo=True,
                 )
             )

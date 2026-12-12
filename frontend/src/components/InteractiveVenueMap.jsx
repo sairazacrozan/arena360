@@ -102,7 +102,7 @@ export default function InteractiveVenueMap({ venue }) {
                   style={{ cursor: 'pointer' }}
                   role="button"
                   tabIndex={0}
-                  aria-label={`${point.name}, ${getFriendlyQueueLabel(point.status)}, ${point.waitMinutes} minutes wait`}
+                  aria-label={`${point.name}, ${getFriendlyQueueLabel(point.status)}, ${point.closed ? 'temporarily unavailable' : `${point.waitMinutes} minutes wait`}`}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
