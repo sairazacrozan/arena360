@@ -1,0 +1,62 @@
+from datetime import datetime, timezone
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, String
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+from app.database import Base
+
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class Venue(Base):
+    __tablename__ = "venues"
+    __table_args__ = (
+        CheckConstraint(
+            "venue_type IN ('stadium', 'waterpark', 'amusement_park', 'resort', 'event_venue')",
+            name="ck_venues_type",
+        ),
+        CheckConstraint("time_saved_food_mins >= 0", name="ck_venues_food_saved_nonneg"),
+        CheckConstraint("time_saved_gate_mins >= 0", name="ck_venues_gate_saved_nonneg"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    slug: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    venue_type: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    type_label: Mapped[str] = mapped_column(String(48), nullable=False)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    city: Mapped[str] = mapped_column(String(80), nullable=False)
+    event_title: Mapped[str] = mapped_column(String(160), nullable=False)
+    event_subtitle: Mapped[str] = mapped_column(String(200), nullable=False)
+    hours_display: Mapped[str] = mapped_column(String(120), nullable=False)
+    countdown_label: Mapped[str] = mapped_column(String(100), nullable=False)
+    time_saved_food_mins: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    time_saved_gate_mins: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    is_demo: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now)
+
+    users: Mapped[list["User"]] = relationship(back_populates="venue", cascade="all, delete-orphan")
+    gates: Mapped[list["EntranceGate"]] = relationship(back_populates="venue", cascade="all, delete-orphan")
+    vendors: Mapped[list["Vendor"]] = relationship(back_populates="venue", cascade="all, delete-orphan")
+    delivery_locations: Mapped[list["DeliveryLocation"]] = relationship(back_populates="venue", cascade="all, delete-orphan")
+
+
+class User(Base):
+    __tablename__ = "users"
+    __table_args__ = (
+        CheckConstraint(
+            "role IN ('visitor', 'admin', 'vendor', 'runner')",
+            name="ck_users_role",
+        ),
+        Index("ix_users_venue_role", "venue_id", "role"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    venue_id: Mapped[str] = mapped_column(ForeignKey("venues.id", ondelete="CASCADE"), nullable=False, index=True)
+    display_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    role: Mapped[str] = mapped_column(String(32), nullable=False, default="visitor")
+    membership_tier: Mapped[str] = mapped_column(String(80), nullable=False, default="Guest")
+    is_demo: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+    venue: Mapped["Venue"] = relationship(back_populates="users")

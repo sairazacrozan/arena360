@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  AlertTriangle,
   Bike,
   Bus,
   ChefHat,
@@ -8,6 +9,7 @@ import {
   LayoutDashboard,
   Menu,
   MessageSquare,
+  RotateCcw,
   ShoppingBag,
   Ticket,
   UtensilsCrossed,
@@ -24,7 +26,13 @@ import { useVenue } from '../hooks/useVenue';
 export default function AppShell({ children }) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const { demoRole, setDemoRole } = useDemoRole();
-  const { selectedVenue, cartTotalCount } = useVenue();
+  const {
+    selectedVenue,
+    venueStatus,
+    venueError,
+    retryLoad,
+    cartTotalCount,
+  } = useVenue();
   const location = useLocation();
 
   const isOpsRoute =
@@ -32,6 +40,9 @@ export default function AppShell({ children }) {
     location.pathname.startsWith('/vendor') ||
     location.pathname.startsWith('/runner');
   const isOpsMode = isOpsRoute || demoRole !== 'visitor';
+
+  const visitorDisplayName = selectedVenue?.visitor?.name || 'Guest';
+  const venueDisplayName = selectedVenue?.name || 'ARENA360';
 
   const visitorNavItems = [
     { to: '/', label: 'Home', icon: Home, end: true },
@@ -73,6 +84,55 @@ export default function AppShell({ children }) {
         ? 'bg-[#B9F34D] text-[#142D25]'
         : 'text-[#DCE6E1] hover:bg-[#1F4237] hover:text-white'
     }`;
+
+  const renderMainBody = () => {
+    if (venueStatus === 'loading') {
+      return (
+        <div
+          role="status"
+          aria-live="polite"
+          className="mx-auto my-10 max-w-lg rounded-xl border border-[#E3E6E1] bg-white p-8 text-center"
+        >
+          <div className="mx-auto h-8 w-8 animate-spin rounded-full border-2 border-[#142D25] border-t-transparent" />
+          <h1 className="mt-4 font-display text-lg font-bold text-[#18221D]">
+            Loading venue details...
+          </h1>
+          <p className="mt-1 text-sm text-[#46534D]">
+            Fetching entrances, menus, and delivery spots from the backend.
+          </p>
+        </div>
+      );
+    }
+
+    if (venueStatus === 'error' || !selectedVenue) {
+      return (
+        <div
+          role="alert"
+          className="mx-auto my-10 max-w-lg rounded-xl border border-[#E8C5BA] bg-white p-8 text-center"
+        >
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-[#FDF3F0] text-[#7A2A18]">
+            <AlertTriangle className="h-6 w-6" strokeWidth={1.75} aria-hidden="true" />
+          </div>
+          <h1 className="mt-4 font-display text-xl font-bold text-[#18221D]">
+            Unable to load venue information
+          </h1>
+          <p className="mt-2 text-sm text-[#46534D]">
+            {venueError || 'The backend API is currently unavailable.'}
+          </p>
+          <button
+            type="button"
+            onClick={retryLoad}
+            className="mt-5 inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-[#142D25] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#1C3D32] cursor-pointer"
+          >
+            <RotateCcw className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+            Try again
+          </button>
+        </div>
+      );
+    }
+
+    return <ErrorBoundary>{children}</ErrorBoundary>;
+  };
 
   return (
     <div className="min-h-screen overflow-x-hidden bg-[#FAFAF7] text-[#18221D]">
@@ -180,8 +240,8 @@ export default function AppShell({ children }) {
           }`}
         >
           <ProfileMenu
-            userName={selectedVenue.visitor.name}
-            venueName={selectedVenue.name}
+            userName={visitorDisplayName}
+            venueName={venueDisplayName}
             isOpsMode={isOpsMode}
           />
         </div>
@@ -292,8 +352,8 @@ export default function AppShell({ children }) {
 
             <div className="border-t border-[#E3E6E1] p-3">
               <ProfileMenu
-                userName={selectedVenue.visitor.name}
-                venueName={selectedVenue.name}
+                userName={visitorDisplayName}
+                venueName={venueDisplayName}
                 isOpsMode={false}
                 onSwitched={() => setMobileMenuOpen(false)}
               />
@@ -310,7 +370,7 @@ export default function AppShell({ children }) {
           tabIndex={-1}
           className="mx-auto w-full max-w-6xl flex-1 px-4 py-5 pb-24 sm:px-6 lg:px-8 lg:pb-10"
         >
-          <ErrorBoundary>{children}</ErrorBoundary>
+          {renderMainBody()}
         </main>
       </div>
 

@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react';
-import { VENUES, getVenueById } from '../data/venuesConfig';
+import { useCallback, useEffect, useState } from 'react';
+import { VENUES } from '../data/venuesConfig';
 import { VenueContext } from '../hooks/venueContext';
+import { apiClient } from '../services/apiClient';
+import { mergeBackendVenue } from '../services/venueAdapter';
 
 const STORAGE_KEY = 'arena360_visitor_state_v1';
 
@@ -14,28 +16,119 @@ function readStoredState() {
   }
 }
 
-export function VenueProvider({ children }) {
+export function VenueProvider({ children, initialVenuesForTest = null }) {
   const [stored] = useState(() => readStoredState());
-
+  const [venueSummaries, setVenueSummaries] = useState(() =>
+    initialVenuesForTest
+      ? initialVenuesForTest.map((v) => ({
+          id: v.id,
+          type: v.type,
+          typeLabel: v.typeLabel,
+          name: v.name,
+          city: v.city,
+        }))
+      : []
+  );
   const [selectedVenueId, setSelectedVenueId] = useState(
     () => stored?.selectedVenueId || VENUES[0].id
   );
-  const selectedVenue = getVenueById(selectedVenueId);
+  const [activeVenue, setActiveVenue] = useState(() =>
+    initialVenuesForTest ? initialVenuesForTest[0] : null
+  );
+  const [status, setStatus] = useState(() =>
+    initialVenuesForTest ? 'ready' : 'loading'
+  );
+  const [errorMessage, setErrorMessage] = useState('');
+  const [reloadNonce, setReloadNonce] = useState(0);
 
   const [locationByVenue, setLocationByVenue] = useState(
-    () =>
-      stored?.locationByVenue ||
-      Object.fromEntries(VENUES.map((v) => [v.id, v.deliveryLocations[0].id]))
+    () => stored?.locationByVenue || {}
   );
   const [scheduleByVenue, setScheduleByVenue] = useState(
-    () =>
-      stored?.scheduleByVenue ||
-      Object.fromEntries(VENUES.map((v) => [v.id, v.scheduleWindows[0].id]))
+    () => stored?.scheduleByVenue || {}
   );
   const [cartByVenue, setCartByVenue] = useState(() => stored?.cartByVenue || {});
   const [deliveryNoteByVenue, setDeliveryNoteByVenue] = useState(
     () => stored?.deliveryNoteByVenue || {}
   );
+
+  const retryLoad = useCallback(() => {
+    setReloadNonce((n) => n + 1);
+  }, []);
+
+  useEffect(() => {
+    if (initialVenuesForTest) return undefined;
+
+    let cancelled = false;
+
+    async function loadFromBackend() {
+      setStatus('loading');
+      setErrorMessage('');
+      try {
+        const list = await apiClient.listVenues();
+        if (cancelled) return;
+        if (!Array.isArray(list) || list.length === 0) {
+          throw new Error('No demonstration venues are seeded in the database yet.');
+        }
+
+        const mappedSummaries = list.map((v) => ({
+          id: v.id,
+          type: v.venue_type,
+          typeLabel: v.type_label,
+          name: v.name,
+          city: v.city,
+        }));
+        setVenueSummaries(mappedSummaries);
+
+        const targetVenueId = list.some((v) => v.id === selectedVenueId)
+          ? selectedVenueId
+          : list[0].id;
+        if (targetVenueId !== selectedVenueId) {
+          setSelectedVenueId(targetVenueId);
+        }
+
+        const [detail, gatesPayload, vendorsPayload, locationsPayload] =
+          await Promise.all([
+            apiClient.getVenueDetail(targetVenueId),
+            apiClient.getVenueGates(targetVenueId),
+            apiClient.getVenueVendors(targetVenueId),
+            apiClient.getVenueDeliveryLocations(targetVenueId),
+          ]);
+
+        const menusByVendor = await Promise.all(
+          vendorsPayload.vendors.map((vendor) => apiClient.getVendorMenu(vendor.id))
+        );
+
+        if (cancelled) return;
+
+        const venueItem = list.find((v) => v.id === targetVenueId);
+        const merged = mergeBackendVenue({
+          venueListItem: venueItem,
+          detail,
+          gatesPayload,
+          vendorsPayload,
+          locationsPayload,
+          menusByVendor,
+        });
+
+        setActiveVenue(merged);
+        setStatus('ready');
+      } catch (err) {
+        if (cancelled) return;
+        setActiveVenue(null);
+        setStatus('error');
+        setErrorMessage(
+          err?.message ||
+            'Unable to load venue data from the backend service. Please try again.'
+        );
+      }
+    }
+
+    loadFromBackend();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedVenueId, reloadNonce, initialVenuesForTest]);
 
   useEffect(() => {
     try {
@@ -51,7 +144,7 @@ export function VenueProvider({ children }) {
         })
       );
     } catch {
-      // Ignore storage quota or privacy-mode errors gracefully
+      // Ignore storage errors gracefully
     }
   }, [
     selectedVenueId,
@@ -61,36 +154,40 @@ export function VenueProvider({ children }) {
     deliveryNoteByVenue,
   ]);
 
+  const fallbackEmptyVenue = activeVenue || VENUES[0];
   const selectedLocationId =
-    locationByVenue[selectedVenue.id] || selectedVenue.deliveryLocations[0].id;
+    locationByVenue[selectedVenueId] ||
+    fallbackEmptyVenue.deliveryLocations[0]?.id;
   const selectedLocation =
-    selectedVenue.deliveryLocations.find((loc) => loc.id === selectedLocationId) ||
-    selectedVenue.deliveryLocations[0];
+    fallbackEmptyVenue.deliveryLocations.find(
+      (loc) => loc.id === selectedLocationId
+    ) || fallbackEmptyVenue.deliveryLocations[0];
 
   const selectedScheduleId =
-    scheduleByVenue[selectedVenue.id] || selectedVenue.scheduleWindows[0].id;
+    scheduleByVenue[selectedVenueId] || fallbackEmptyVenue.scheduleWindows[0]?.id;
   const selectedSchedule =
-    selectedVenue.scheduleWindows.find((w) => w.id === selectedScheduleId) ||
-    selectedVenue.scheduleWindows[0];
+    fallbackEmptyVenue.scheduleWindows.find(
+      (w) => w.id === selectedScheduleId
+    ) || fallbackEmptyVenue.scheduleWindows[0];
 
-  const cart = cartByVenue[selectedVenue.id] || {};
-  const deliveryNote = deliveryNoteByVenue[selectedVenue.id] || '';
+  const cart = cartByVenue[selectedVenueId] || {};
+  const deliveryNote = deliveryNoteByVenue[selectedVenueId] || '';
 
   const setSelectedLocationId = (locationId) => {
-    setLocationByVenue((prev) => ({ ...prev, [selectedVenue.id]: locationId }));
+    setLocationByVenue((prev) => ({ ...prev, [selectedVenueId]: locationId }));
   };
 
   const setSelectedScheduleId = (scheduleId) => {
-    setScheduleByVenue((prev) => ({ ...prev, [selectedVenue.id]: scheduleId }));
+    setScheduleByVenue((prev) => ({ ...prev, [selectedVenueId]: scheduleId }));
   };
 
   const setDeliveryNote = (note) => {
-    setDeliveryNoteByVenue((prev) => ({ ...prev, [selectedVenue.id]: note }));
+    setDeliveryNoteByVenue((prev) => ({ ...prev, [selectedVenueId]: note }));
   };
 
   const updateCartItem = (itemId, delta) => {
     setCartByVenue((prev) => {
-      const currentVenueCart = prev[selectedVenue.id] || {};
+      const currentVenueCart = prev[selectedVenueId] || {};
       const nextCount = Math.max(0, (currentVenueCart[itemId] || 0) + delta);
       const updatedVenueCart = { ...currentVenueCart };
       if (nextCount === 0) {
@@ -98,20 +195,22 @@ export function VenueProvider({ children }) {
       } else {
         updatedVenueCart[itemId] = nextCount;
       }
-      return { ...prev, [selectedVenue.id]: updatedVenueCart };
+      return { ...prev, [selectedVenueId]: updatedVenueCart };
     });
   };
 
   const clearVenueCart = () => {
-    setCartByVenue((prev) => ({ ...prev, [selectedVenue.id]: {} }));
+    setCartByVenue((prev) => ({ ...prev, [selectedVenueId]: {} }));
   };
 
-  const cartEntries = Object.entries(cart)
-    .map(([id, qty]) => {
-      const product = selectedVenue.menuItems.find((item) => item.id === id);
-      return product ? { ...product, qty } : null;
-    })
-    .filter(Boolean);
+  const cartEntries = activeVenue
+    ? Object.entries(cart)
+        .map(([id, qty]) => {
+          const product = activeVenue.menuItems.find((item) => item.id === id);
+          return product ? { ...product, qty } : null;
+        })
+        .filter(Boolean)
+    : [];
 
   const cartTotalCount = cartEntries.reduce((sum, entry) => sum + entry.qty, 0);
   const cartSubtotal = cartEntries.reduce(
@@ -122,10 +221,13 @@ export function VenueProvider({ children }) {
   return (
     <VenueContext.Provider
       value={{
-        venues: VENUES,
-        selectedVenue,
+        venues: venueSummaries,
+        selectedVenue: activeVenue,
         selectedVenueId,
         setSelectedVenueId,
+        venueStatus: status,
+        venueError: errorMessage,
+        retryLoad,
         selectedLocation,
         setSelectedLocationId,
         selectedSchedule,
