@@ -31,6 +31,7 @@ import PageHeader from '../components/PageHeader';
 import StatusPill from '../components/StatusPill';
 import TicketValidationCard from '../components/TicketValidationCard';
 import VenueSelector from '../components/VenueSelector';
+import { useAuth } from '../hooks/useAuth';
 import { useVenue } from '../hooks/useVenue';
 import { apiClient } from '../services/apiClient';
 
@@ -55,6 +56,7 @@ function formatIstTimestamp(isoString) {
 }
 
 export default function StadiumGatesPage() {
+  const { user, accessToken, isAuthenticated } = useAuth();
   const { selectedVenue } = useVenue();
   const [filter, setFilter] = useState('all');
   const [requireAccessible, setRequireAccessible] = useState(false);
@@ -67,10 +69,10 @@ export default function StadiumGatesPage() {
   const [isReserving, setIsReserving] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
 
-  const primaryPass = selectedVenue.passes?.[0] || null;
-  const ticketId = primaryPass?.id || null;
   const venueId = selectedVenue.id;
-  const visitorId = selectedVenue.visitor?.id || null;
+  const isAuthVisitor = isAuthenticated && user?.role === 'visitor';
+  const visitorId = isAuthVisitor ? user?.id || null : null;
+  const visitorToken = isAuthenticated ? accessToken : null;
 
   const fetchGateFlowData = useCallback(
     async ({ silent = false } = {}) => {
@@ -81,14 +83,18 @@ export default function StadiumGatesPage() {
       setErrorMessage('');
       try {
         const [flowResp, recResp] = await Promise.all([
-          apiClient.getVenueGateFlow(venueId, ticketId),
-          apiClient.getGateRecommendation(venueId, {
-            ticket_id: ticketId,
-            user_id: visitorId,
-            require_accessible: requireAccessible,
-            party_size: partySize,
-            reserve_allocation: false,
-          }),
+          apiClient.getVenueGateFlow(venueId, null, visitorToken),
+          apiClient.getGateRecommendation(
+            venueId,
+            {
+              ticket_id: null,
+              user_id: visitorId,
+              require_accessible: requireAccessible,
+              party_size: partySize,
+              reserve_allocation: false,
+            },
+            visitorToken
+          ),
         ]);
         setGateFlow(flowResp);
         setRecommendation(recResp);
@@ -103,7 +109,7 @@ export default function StadiumGatesPage() {
         }
       }
     },
-    [venueId, visitorId, ticketId, requireAccessible, partySize]
+    [venueId, visitorId, visitorToken, requireAccessible, partySize]
   );
 
   // Initial fetch (deferred to avoid synchronous setState in effect) + 10s polling
@@ -121,19 +127,23 @@ export default function StadiumGatesPage() {
   }, [fetchGateFlowData]);
 
   const handleReserveRoute = async () => {
-    if (!selectedVenue?.id || isReserving) return;
+    if (!venueId || isReserving) return;
     setIsReserving(true);
     setErrorMessage('');
     try {
-      const recResp = await apiClient.getGateRecommendation(selectedVenue.id, {
-        ticket_id: ticketId,
-        user_id: selectedVenue.visitor?.id || null,
-        require_accessible: requireAccessible,
-        party_size: partySize,
-        reserve_allocation: true,
-      });
+      const recResp = await apiClient.getGateRecommendation(
+        venueId,
+        {
+          ticket_id: null,
+          user_id: visitorId,
+          require_accessible: requireAccessible,
+          party_size: partySize,
+          reserve_allocation: true,
+        },
+        visitorToken
+      );
       setRecommendation(recResp);
-      const flowResp = await apiClient.getVenueGateFlow(selectedVenue.id, ticketId);
+      const flowResp = await apiClient.getVenueGateFlow(venueId, null, visitorToken);
       setGateFlow(flowResp);
     } catch (err) {
       setErrorMessage(

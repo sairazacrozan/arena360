@@ -12,8 +12,10 @@ import {
   Store,
   Utensils,
 } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import PageHeader from '../components/PageHeader';
 import VenueSelector from '../components/VenueSelector';
+import { useAuth } from '../hooks/useAuth';
 import { useVenue } from '../hooks/useVenue';
 import { apiClient } from '../services/apiClient';
 import { formatCurrency } from '../utils/formatters';
@@ -241,9 +243,19 @@ function VendorOrderCard({
 }
 
 export default function VendorOperationsPage() {
-  const { selectedVenue, isLoadingVenue } = useVenue();
+  const { user, accessToken, isAuthenticated, handleUnauthorized } = useAuth();
+  const { selectedVenue, isLoadingVenue, setSelectedVenueId } = useVenue();
   const vendors = useMemo(() => selectedVenue?.vendors || [], [selectedVenue]);
   const runners = useMemo(() => selectedVenue?.runners || [], [selectedVenue]);
+
+  const isVendorAuthorized =
+    isAuthenticated && (user?.role === 'vendor' || user?.role === 'admin');
+
+  useEffect(() => {
+    if (user?.venue_id && selectedVenue?.id !== user.venue_id) {
+      setSelectedVenueId(user.venue_id);
+    }
+  }, [user?.venue_id, selectedVenue?.id, setSelectedVenueId]);
 
   const [selectedVendorId, setSelectedVendorId] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
@@ -255,11 +267,14 @@ export default function VendorOperationsPage() {
   const [selectedRunnerByOrder, setSelectedRunnerByOrder] = useState({});
 
   const activeVendorId = useMemo(() => {
+    if (user?.role === 'vendor' && user?.vendor_id) {
+      return user.vendor_id;
+    }
     if (vendors.some((v) => v.id === selectedVendorId)) {
       return selectedVendorId;
     }
     return vendors[0]?.id || '';
-  }, [vendors, selectedVendorId]);
+  }, [user?.role, user?.vendor_id, vendors, selectedVendorId]);
 
   const activeVendor = useMemo(
     () => vendors.find((v) => v.id === activeVendorId) || null,
@@ -267,34 +282,39 @@ export default function VendorOperationsPage() {
   );
 
   const loadVendorOrders = useCallback(async () => {
-    if (!activeVendorId) return;
+    if (!isVendorAuthorized || !accessToken || !activeVendorId) return;
     setIsLoadingOrders(true);
     setErrorMessage('');
     try {
       const response = await apiClient.listVendorOrders(
         activeVendorId,
         statusFilter,
-        { role: 'vendor', actorId: activeVendorId }
+        accessToken
       );
       setOrdersData(response);
     } catch (err) {
+      if (err?.status === 401) {
+        handleUnauthorized();
+        return;
+      }
       setErrorMessage(
         err?.message || 'Unable to load kitchen orders right now.'
       );
     } finally {
       setIsLoadingOrders(false);
     }
-  }, [activeVendorId, statusFilter]);
+  }, [isVendorAuthorized, accessToken, activeVendorId, statusFilter, handleUnauthorized]);
 
   useEffect(() => {
+    if (!isVendorAuthorized) return undefined;
     const timer = window.setTimeout(() => {
       loadVendorOrders();
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [loadVendorOrders]);
+  }, [isVendorAuthorized, loadVendorOrders]);
 
   const handleUpdateStatus = async (orderId, nextStatus) => {
-    if (!activeVendorId || busyOrderId) return;
+    if (!accessToken || !activeVendorId || busyOrderId) return;
     setBusyOrderId(orderId);
     setActionError('');
     try {
@@ -302,10 +322,14 @@ export default function VendorOperationsPage() {
         activeVendorId,
         orderId,
         nextStatus,
-        { role: 'vendor', actorId: activeVendorId }
+        accessToken
       );
       await loadVendorOrders();
     } catch (err) {
+      if (err?.status === 401) {
+        handleUnauthorized();
+        return;
+      }
       setActionError(err?.message || 'Failed to update order status.');
     } finally {
       setBusyOrderId('');
@@ -313,16 +337,17 @@ export default function VendorOperationsPage() {
   };
 
   const handleAssignRunner = async (orderId, runnerId) => {
-    if (!activeVendorId || !runnerId || busyOrderId) return;
+    if (!accessToken || !activeVendorId || !runnerId || busyOrderId) return;
     setBusyOrderId(orderId);
     setActionError('');
     try {
-      await apiClient.assignRunner(orderId, runnerId, {
-        role: 'vendor',
-        actorId: activeVendorId,
-      });
+      await apiClient.assignRunner(orderId, runnerId, accessToken);
       await loadVendorOrders();
     } catch (err) {
+      if (err?.status === 401) {
+        handleUnauthorized();
+        return;
+      }
       setActionError(err?.message || 'Failed to assign runner.');
     } finally {
       setBusyOrderId('');
@@ -335,6 +360,33 @@ export default function VendorOperationsPage() {
 
   const immediateOrders = ordersData?.immediate_orders || [];
   const scheduledOrders = ordersData?.scheduled_orders || [];
+
+  if (!isVendorAuthorized) {
+    return (
+      <div className="space-y-6">
+        <PageHeader
+          title="Vendor Kitchen Board"
+          subtitle="Authenticated food vendor or venue administrator sign-in is required."
+        />
+        <div className="rounded-xl border border-[#E3E6E1] bg-white p-8 text-center space-y-3">
+          <h2 className="font-display text-lg font-bold text-[#18221D]">
+            {isAuthenticated
+              ? `Role '${user?.role}' cannot manage kitchen orders`
+              : 'Vendor Sign-In Required'}
+          </h2>
+          <p className="text-sm text-[#46534D]">
+            Sign in with a kitchen vendor or administrator account to accept orders and dispatch runners.
+          </p>
+          <Link
+            to="/login?redirect=/vendor"
+            className="inline-flex min-h-[44px] items-center rounded-lg bg-[#142D25] px-5 py-2.5 text-sm font-semibold text-white"
+          >
+            Sign In
+          </Link>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -354,12 +406,12 @@ export default function VendorOperationsPage() {
               htmlFor="vendor-kitchen-select"
               className="block text-xs font-semibold uppercase tracking-wide text-[#526059]"
             >
-              Active Kitchen (Demo Role)
+              Active Kitchen ({user?.role === 'admin' ? 'Admin View' : 'Authenticated'})
             </label>
             <select
               id="vendor-kitchen-select"
               value={activeVendorId}
-              disabled={isLoadingVenue || vendors.length === 0}
+              disabled={isLoadingVenue || vendors.length === 0 || user?.role === 'vendor'}
               onChange={(e) => setSelectedVendorId(e.target.value)}
               className="mt-1 min-h-[44px] rounded-lg border border-[#D5DDD6] bg-[#FAFAF7] px-3 py-1.5 text-sm font-semibold text-[#18221D] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#142D25]"
             >

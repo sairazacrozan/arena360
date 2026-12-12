@@ -46,5 +46,5 @@ def isolated_session_factory(tmp_path):
 def seeded_session_factory(isolated_session_factory):
     TestingSessionLocal, db_url = isolated_session_factory
     with TestingSessionLocal() as db:
-        seed_database(db)
+        seed_database(db, demo_password="TestDemoPass!123")
     return TestingSessionLocal, db_url

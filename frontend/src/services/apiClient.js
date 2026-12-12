@@ -1,9 +1,9 @@
 /**
  * Centralized ARENA360 REST API client.
- * Reads VITE_API_BASE_URL and throws explicit errors on failure (no silent fallback).
+ * Reads VITE_API_BASE_URL, uses Bearer JWT tokens for protected endpoints,
+ * sends HttpOnly refresh cookies only to auth session endpoints, and throws explicit errors.
  */
 
-const DEFAULT_BASE_URL = 'http://127.0.0.1:8000';
 const REQUEST_TIMEOUT_MS = 10000;
 
 export class ApiClientError extends Error {
@@ -16,7 +16,13 @@ export class ApiClientError extends Error {
 
 export function getApiBaseUrl() {
   const configured = import.meta.env?.VITE_API_BASE_URL;
-  return (configured || DEFAULT_BASE_URL).replace(/\/+$/, '');
+  if (configured) {
+    return configured.replace(/\/+$/, '');
+  }
+  if (typeof window !== 'undefined' && window.location?.hostname) {
+    return `http://${window.location.hostname}:8000`;
+  }
+  return 'http://127.0.0.1:8000';
 }
 
 async function requestJson(path, options = {}) {
@@ -26,49 +32,47 @@ async function requestJson(path, options = {}) {
   const headers = {
     Accept: 'application/json',
     ...(options.body ? { 'Content-Type': 'application/json' } : {}),
-    ...(options.actor
-      ? {
-          'X-Demo-Role': options.actor.role,
-          'X-Demo-Actor-Id': options.actor.actorId,
-        }
-      : {}),
+    ...(options.token ? { Authorization: `Bearer ${options.token}` } : {}),
+    ...(options.csrfToken ? { 'X-CSRF-Token': options.csrfToken } : {}),
     ...(options.idempotencyKey ? { 'Idempotency-Key': options.idempotencyKey } : {}),
-    ...(options.headers || {}),
   };
 
   try {
     const response = await fetch(`${getApiBaseUrl()}${path}`, {
       method: options.method || 'GET',
       headers,
+      credentials: options.includeCredentials ? 'include' : 'same-origin',
       body: options.body ? JSON.stringify(options.body) : undefined,
       signal: controller.signal,
     });
 
     if (!response.ok) {
-      let detail = `Request failed with status ${response.status}.`;
+      let detail = `Request failed (${response.status})`;
       try {
         const errBody = await response.json();
-        if (errBody?.detail) {
-          detail = Array.isArray(errBody.detail)
-            ? errBody.detail.map((d) => d.msg || String(d)).join(', ')
-            : String(errBody.detail);
+        if (typeof errBody?.detail === 'string') {
+          detail = errBody.detail;
         }
       } catch {
-        // Keep status message
+        // Fallback to HTTP status text
       }
       throw new ApiClientError(detail, response.status);
     }
 
     return await response.json();
   } catch (err) {
+    if (err?.name === 'AbortError') {
+      throw new ApiClientError(
+        'The server took too long to respond. Please check your connection and try again.',
+        408
+      );
+    }
     if (err instanceof ApiClientError) {
       throw err;
     }
-    if (err?.name === 'AbortError') {
-      throw new ApiClientError('The backend request timed out. Please try again.');
-    }
     throw new ApiClientError(
-      'Unable to reach the ARENA360 backend service. Please verify the API server is running.'
+      'Unable to reach the ARENA360 backend service. Please make sure the API server is running.',
+      0
     );
   } finally {
     clearTimeout(timer);
@@ -76,7 +80,44 @@ async function requestJson(path, options = {}) {
 }
 
 export const apiClient = {
-  getHealth() {
+  // Authentication & Session endpoints
+  register(payload) {
+    return requestJson('/api/auth/register', {
+      method: 'POST',
+      body: payload,
+      includeCredentials: true,
+    });
+  },
+  login(payload) {
+    return requestJson('/api/auth/login', {
+      method: 'POST',
+      body: payload,
+      includeCredentials: true,
+    });
+  },
+  refreshSession(csrfToken) {
+    return requestJson('/api/auth/refresh', {
+      method: 'POST',
+      csrfToken,
+      includeCredentials: true,
+    });
+  },
+  logout(csrfToken) {
+    return requestJson('/api/auth/logout', {
+      method: 'POST',
+      csrfToken,
+      includeCredentials: true,
+    });
+  },
+  getMe(token) {
+    return requestJson('/api/auth/me', { token });
+  },
+  listDemoAccounts() {
+    return requestJson('/api/auth/demo-accounts');
+  },
+
+  // Public Venue & Discovery endpoints
+  checkHealth() {
     return requestJson('/health');
   },
   listVenues() {
@@ -100,84 +141,98 @@ export const apiClient = {
   getVendorMenu(vendorId) {
     return requestJson(`/api/vendors/${encodeURIComponent(vendorId)}/menu`);
   },
-  createCheckout(payload, actor, idempotencyKey) {
+
+  // Protected SeatServe Order & Delivery endpoints
+  createCheckout(payload, token, idempotencyKey) {
     return requestJson('/api/checkouts', {
       method: 'POST',
       body: payload,
-      actor,
+      token,
       idempotencyKey,
     });
   },
-  createOrder(payload, actor, idempotencyKey) {
+  createOrder(payload, token, idempotencyKey) {
     return requestJson('/api/orders', {
       method: 'POST',
       body: payload,
-      actor,
+      token,
       idempotencyKey,
     });
   },
-  listOrders({ venueId, userId } = {}, actor) {
+  listOrders({ venueId, userId } = {}, token) {
     const params = new URLSearchParams();
     if (venueId) params.set('venue_id', venueId);
     if (userId) params.set('user_id', userId);
     const qs = params.toString();
-    return requestJson(`/api/orders${qs ? `?${qs}` : ''}`, { actor });
+    return requestJson(`/api/orders${qs ? `?${qs}` : ''}`, { token });
   },
-  getOrder(orderId, actor) {
-    return requestJson(`/api/orders/${encodeURIComponent(orderId)}`, { actor });
+  getOrder(orderId, token) {
+    return requestJson(`/api/orders/${encodeURIComponent(orderId)}`, { token });
   },
-  cancelOrder(orderId, actor) {
+  cancelOrder(orderId, token) {
     return requestJson(`/api/orders/${encodeURIComponent(orderId)}/cancel`, {
       method: 'POST',
-      actor,
+      token,
     });
   },
-  listVendorOrders(vendorId, statusFilter, actor) {
-    const qs = statusFilter && statusFilter !== 'all' ? `?status=${encodeURIComponent(statusFilter)}` : '';
-    return requestJson(`/api/vendors/${encodeURIComponent(vendorId)}/orders${qs}`, { actor });
+  listVendorOrders(vendorId, statusFilter, token) {
+    const qs =
+      statusFilter && statusFilter !== 'all'
+        ? `?status=${encodeURIComponent(statusFilter)}`
+        : '';
+    return requestJson(`/api/vendors/${encodeURIComponent(vendorId)}/orders${qs}`, {
+      token,
+    });
   },
-  updateVendorOrderStatus(vendorId, orderId, status, actor) {
+  updateVendorOrderStatus(vendorId, orderId, status, token) {
     return requestJson(
       `/api/vendors/${encodeURIComponent(vendorId)}/orders/${encodeURIComponent(orderId)}/status`,
       {
         method: 'PATCH',
         body: { status },
-        actor,
+        token,
       }
     );
   },
-  assignRunner(orderId, runnerId, actor) {
+  assignRunner(orderId, runnerId, token) {
     return requestJson(`/api/orders/${encodeURIComponent(orderId)}/assign-runner`, {
       method: 'POST',
       body: { runner_id: runnerId },
-      actor,
+      token,
     });
   },
-  listRunnerDeliveries(runnerId, actor) {
-    return requestJson(`/api/runners/${encodeURIComponent(runnerId)}/deliveries`, { actor });
+  listRunnerDeliveries(runnerId, token) {
+    return requestJson(`/api/runners/${encodeURIComponent(runnerId)}/deliveries`, {
+      token,
+    });
   },
-  updateDeliveryStatus(deliveryId, status, actor) {
+  updateDeliveryStatus(deliveryId, status, token) {
     return requestJson(`/api/deliveries/${encodeURIComponent(deliveryId)}/status`, {
       method: 'PATCH',
       body: { status },
-      actor,
+      token,
     });
   },
-  getVenueGateFlow(venueId, ticketId = null) {
+
+  // GateFlow endpoints
+  getVenueGateFlow(venueId, ticketId = null, token = null) {
     const qs = ticketId ? `?ticket_id=${encodeURIComponent(ticketId)}` : '';
-    return requestJson(`/api/venues/${encodeURIComponent(venueId)}/gateflow${qs}`);
+    return requestJson(`/api/venues/${encodeURIComponent(venueId)}/gateflow${qs}`, {
+      token,
+    });
   },
   getGateForecast(venueId, gateId) {
     return requestJson(
       `/api/venues/${encodeURIComponent(venueId)}/gates/${encodeURIComponent(gateId)}/forecast`
     );
   },
-  getGateRecommendation(venueId, payload) {
+  getGateRecommendation(venueId, payload, token = null) {
     return requestJson(
       `/api/venues/${encodeURIComponent(venueId)}/gate-recommendations`,
       {
         method: 'POST',
         body: payload,
+        token,
       }
     );
   },
@@ -187,30 +242,55 @@ export const apiClient = {
       `/api/venues/${encodeURIComponent(venueId)}/congestion-alerts${qs}`
     );
   },
-  updateAdminGate(gateId, payload, actor) {
+  updateAdminGate(gateId, payload, token) {
     return requestJson(`/api/admin/gates/${encodeURIComponent(gateId)}`, {
       method: 'PATCH',
       body: payload,
-      actor,
+      token,
     });
   },
-  simulateVenueQueues(venueId, payload, actor) {
+  simulateVenueQueues(venueId, payload, token) {
     return requestJson(
       `/api/admin/venues/${encodeURIComponent(venueId)}/simulate-queues`,
       {
         method: 'POST',
         body: payload,
-        actor,
+        token,
       }
     );
   },
-  acknowledgeCongestionAlert(alertId, actor) {
+  acknowledgeCongestionAlert(alertId, token) {
     return requestJson(
       `/api/admin/congestion-alerts/${encodeURIComponent(alertId)}/acknowledge`,
       {
         method: 'POST',
-        actor,
+        token,
       }
+    );
+  },
+
+  // Digital Tickets & Validation endpoints
+  listTickets(token, venueId = null) {
+    const qs = venueId ? `?venue_id=${encodeURIComponent(venueId)}` : '';
+    return requestJson(`/api/tickets${qs}`, { token });
+  },
+  getTicket(token, ticketId) {
+    return requestJson(`/api/tickets/${encodeURIComponent(ticketId)}`, { token });
+  },
+  getTicketQr(token, ticketId) {
+    return requestJson(`/api/tickets/${encodeURIComponent(ticketId)}/qr`, { token });
+  },
+  validateTicket(token, payload) {
+    return requestJson('/api/tickets/validate', {
+      method: 'POST',
+      body: payload,
+      token,
+    });
+  },
+  listTicketValidations(token, venueId) {
+    return requestJson(
+      `/api/admin/venues/${encodeURIComponent(venueId)}/ticket-validations`,
+      { token }
     );
   },
 };

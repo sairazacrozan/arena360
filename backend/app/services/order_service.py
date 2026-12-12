@@ -31,7 +31,7 @@ from app.schemas.arena import (
     VendorOrderStatusUpdateRequest,
     VendorOrdersResponse,
 )
-from app.security import DemoActor
+from app.security import AuthenticatedUser
 
 IST = timezone(timedelta(hours=5, minutes=30))
 
@@ -228,7 +228,7 @@ def _get_order_or_404(db: Session, order_id: str) -> FoodOrder:
 def create_order(
     db: Session,
     payload: CreateOrderRequest,
-    actor: DemoActor,
+    actor: AuthenticatedUser,
     header_idempotency_key: str | None = None,
 ) -> tuple[OrderDetailSchema, bool]:
     if actor.role not in ("visitor", "admin"):
@@ -258,6 +258,12 @@ def create_order(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Venue '{payload.venue_id}' was not found.",
+        )
+
+    if actor.role == "admin" and actor.venue_id != venue.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Administrators can only place orders within their assigned venue.",
         )
 
     user = db.scalar(select(User).where(User.id == payload.user_id))
@@ -382,6 +388,8 @@ def create_order(
         )
 
     db.refresh(order)
+    if actor.role == "admin" and order.venue_id != actor.venue_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-venue order access denied.")
     return _serialize_order(db, order), True
 
 
@@ -405,7 +413,7 @@ def _build_checkout_response(db: Session, orders: list[FoodOrder]) -> CheckoutRe
 def create_checkout(
     db: Session,
     payload: CreateCheckoutRequest,
-    actor: DemoActor,
+    actor: AuthenticatedUser,
     header_idempotency_key: str | None = None,
 ) -> tuple[CheckoutResponse, bool]:
     if actor.role not in ("visitor", "admin"):
@@ -439,6 +447,12 @@ def create_checkout(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Venue '{payload.venue_id}' was not found.",
+        )
+
+    if actor.role == "admin" and actor.venue_id != venue.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Administrators can only place orders within their assigned venue.",
         )
 
     user = db.scalar(select(User).where(User.id == payload.user_id))
@@ -583,7 +597,7 @@ def create_checkout(
     return _build_checkout_response(db, created_orders), True
 
 
-def get_order_for_actor(db: Session, order_id: str, actor: DemoActor) -> OrderDetailSchema:
+def get_order_for_actor(db: Session, order_id: str, actor: AuthenticatedUser) -> OrderDetailSchema:
     order = _get_order_or_404(db, order_id)
     if actor.role == "visitor" and order.user_id != actor.actor_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied for this order.")
@@ -593,12 +607,14 @@ def get_order_for_actor(db: Session, order_id: str, actor: DemoActor) -> OrderDe
         delivery = db.scalar(select(Delivery).where(Delivery.order_id == order.id))
         if delivery is None or delivery.runner_id != actor.actor_id:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Order is not assigned to this runner.")
+    if actor.role == "admin" and order.venue_id != actor.venue_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-venue order access denied.")
     return _serialize_order(db, order)
 
 
 def list_orders_for_actor(
     db: Session,
-    actor: DemoActor,
+    actor: AuthenticatedUser,
     venue_id: str | None = None,
     user_id: str | None = None,
 ) -> list[OrderDetailSchema]:
@@ -619,6 +635,12 @@ def list_orders_for_actor(
         if not assigned_ids:
             return []
         stmt = stmt.where(FoodOrder.id.in_(assigned_ids))
+    elif actor.role == "admin":
+        if venue_id and venue_id != actor.venue_id:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-venue order listing denied.")
+        stmt = stmt.where(FoodOrder.venue_id == actor.venue_id)
+        if user_id:
+            stmt = stmt.where(FoodOrder.user_id == user_id)
     elif user_id:
         stmt = stmt.where(FoodOrder.user_id == user_id)
 
@@ -626,13 +648,15 @@ def list_orders_for_actor(
     return [_serialize_order(db, o) for o in orders]
 
 
-def cancel_order(db: Session, order_id: str, actor: DemoActor) -> OrderDetailSchema:
+def cancel_order(db: Session, order_id: str, actor: AuthenticatedUser) -> OrderDetailSchema:
     if actor.role not in ("visitor", "admin"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only visitors or admins can cancel orders.")
 
     order = _get_order_or_404(db, order_id)
-    if actor.role == "visitor" and order.user_id != actor.actor_id:
+    if actor.role == "visitor" and order.user_id != actor.user_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You can only cancel your own orders.")
+    if actor.role == "admin" and order.venue_id != actor.venue_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-venue cancellation denied.")
 
     if order.status not in CANCELLABLE_STATUSES:
         raise HTTPException(
@@ -650,7 +674,7 @@ def cancel_order(db: Session, order_id: str, actor: DemoActor) -> OrderDetailSch
 def list_vendor_orders(
     db: Session,
     vendor_id: str,
-    actor: DemoActor,
+    actor: AuthenticatedUser,
     status_filter: str | None = None,
 ) -> VendorOrdersResponse:
     if actor.role not in ("vendor", "admin"):
@@ -661,6 +685,8 @@ def list_vendor_orders(
     vendor = db.scalar(select(Vendor).where(Vendor.id == vendor_id))
     if vendor is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Vendor '{vendor_id}' was not found.")
+    if actor.role == "admin" and vendor.venue_id != actor.venue_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-venue vendor access denied.")
 
     stmt = select(FoodOrder).where(FoodOrder.vendor_id == vendor_id)
     if status_filter and status_filter != "all":
@@ -689,7 +715,7 @@ def update_vendor_order_status(
     vendor_id: str,
     order_id: str,
     payload: VendorOrderStatusUpdateRequest,
-    actor: DemoActor,
+    actor: AuthenticatedUser,
 ) -> OrderDetailSchema:
     if actor.role not in ("vendor", "admin"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Vendor or admin role required.")
@@ -699,6 +725,8 @@ def update_vendor_order_status(
     order = _get_order_or_404(db, order_id)
     if order.vendor_id != vendor_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Order does not belong to this kitchen.")
+    if actor.role == "admin" and order.venue_id != actor.venue_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-venue kitchen update denied.")
 
     allowed = VENDOR_TRANSITIONS.get(order.status, set())
     if payload.status not in allowed:
@@ -725,7 +753,7 @@ def assign_runner_to_order(
     db: Session,
     order_id: str,
     payload: AssignRunnerRequest,
-    actor: DemoActor,
+    actor: AuthenticatedUser,
 ) -> OrderDetailSchema:
     if actor.role not in ("vendor", "runner", "admin"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Operational role required to assign a runner.")
@@ -735,6 +763,8 @@ def assign_runner_to_order(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cannot assign runner for another kitchen's order.")
     if actor.role == "runner" and payload.runner_id != actor.actor_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Runners can only claim orders for themselves.")
+    if actor.role == "admin" and order.venue_id != actor.venue_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-venue runner assignment denied.")
 
     if order.status != "ready":
         raise HTTPException(
@@ -784,6 +814,8 @@ def assign_runner_to_order(
         )
 
     db.refresh(order)
+    if actor.role == "admin" and order.venue_id != actor.venue_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-venue order access denied.")
     return _serialize_order(db, order)
 
 
@@ -839,7 +871,7 @@ def _serialize_runner_delivery(db: Session, delivery: Delivery, runner_name: str
 def list_runner_deliveries(
     db: Session,
     runner_id: str,
-    actor: DemoActor,
+    actor: AuthenticatedUser,
 ) -> RunnerDeliveriesResponse:
     if actor.role not in ("runner", "admin"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Runner or admin role required.")
@@ -872,7 +904,7 @@ def update_delivery_status(
     db: Session,
     delivery_id: str,
     payload: DeliveryStatusUpdateRequest,
-    actor: DemoActor,
+    actor: AuthenticatedUser,
 ) -> RunnerDeliveryDetailSchema:
     if actor.role not in ("runner", "admin"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Runner or admin role required.")

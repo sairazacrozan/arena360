@@ -29,14 +29,14 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import { Link } from 'react-router-dom';
 import StatCard from '../components/StatCard';
 import StatusPill from '../components/StatusPill';
 import VenueSelector from '../components/VenueSelector';
+import { useAuth } from '../hooks/useAuth';
 import { useVenue } from '../hooks/useVenue';
 import { apiClient } from '../services/apiClient';
 import { formatNumber } from '../utils/formatters';
-
-const DEMO_ADMIN_ACTOR = { role: 'admin', actorId: 'demo-admin-1' };
 
 function getCongestionTone(level) {
   if (level === 'low') return 'optimal';
@@ -59,8 +59,17 @@ function formatSnapshotTime(isoString) {
 }
 
 export default function AdminCommandCenterPage() {
-  const { selectedVenue } = useVenue();
+  const { user, accessToken, isAuthenticated, handleUnauthorized } = useAuth();
+  const { selectedVenue, setSelectedVenueId } = useVenue();
   const { vendorBoard, runnerDispatches } = selectedVenue.operations;
+
+  const isAdminAuthorized = isAuthenticated && user?.role === 'admin';
+
+  useEffect(() => {
+    if (user?.role === 'admin' && user?.venue_id && selectedVenue?.id !== user.venue_id) {
+      setSelectedVenueId(user.venue_id);
+    }
+  }, [user?.role, user?.venue_id, selectedVenue?.id, setSelectedVenueId]);
 
   const [gateFlow, setGateFlow] = useState(null);
   const [alerts, setAlerts] = useState([]);
@@ -123,7 +132,10 @@ export default function AdminCommandCenterPage() {
   }, [gates, selectedSimGateId]);
 
   const runSimulationAction = async (payload) => {
-    if (!selectedVenue?.id || isMutating) return;
+    if (!isAdminAuthorized || !accessToken || !selectedVenue?.id || isMutating) {
+      setErrorMessage('Sign in as an authorized venue administrator to run simulations.');
+      return;
+    }
     setIsMutating(true);
     setErrorMessage('');
     setActionFeedback('');
@@ -131,12 +143,16 @@ export default function AdminCommandCenterPage() {
       const resp = await apiClient.simulateVenueQueues(
         selectedVenue.id,
         payload,
-        DEMO_ADMIN_ACTOR
+        accessToken
       );
       setGateFlow(resp.gateflow);
       setAlerts(resp.gateflow.alerts || []);
       setActionFeedback(resp.message);
     } catch (err) {
+      if (err?.status === 401) {
+        handleUnauthorized();
+        return;
+      }
       setErrorMessage(err?.message || 'Simulation action failed.');
     } finally {
       setIsMutating(false);
@@ -144,7 +160,10 @@ export default function AdminCommandCenterPage() {
   };
 
   const handleGatePatch = async (gateId, patchBody, feedbackLabel) => {
-    if (isMutating) return;
+    if (!isAdminAuthorized || !accessToken || isMutating) {
+      setErrorMessage('Sign in as an authorized venue administrator to adjust counters.');
+      return;
+    }
     setIsMutating(true);
     setErrorMessage('');
     setActionFeedback('');
@@ -152,12 +171,16 @@ export default function AdminCommandCenterPage() {
       const updatedFlow = await apiClient.updateAdminGate(
         gateId,
         patchBody,
-        DEMO_ADMIN_ACTOR
+        accessToken
       );
       setGateFlow(updatedFlow);
       setAlerts(updatedFlow.alerts || []);
       setActionFeedback(feedbackLabel);
     } catch (err) {
+      if (err?.status === 401) {
+        handleUnauthorized();
+        return;
+      }
       setErrorMessage(err?.message || 'Unable to update gate configuration.');
     } finally {
       setIsMutating(false);
@@ -165,19 +188,26 @@ export default function AdminCommandCenterPage() {
   };
 
   const handleAcknowledgeAlert = async (alertId) => {
-    if (isMutating) return;
+    if (!isAdminAuthorized || !accessToken || isMutating) {
+      setErrorMessage('Sign in as an authorized venue administrator to acknowledge alerts.');
+      return;
+    }
     setIsMutating(true);
     setErrorMessage('');
     try {
       const updatedAlert = await apiClient.acknowledgeCongestionAlert(
         alertId,
-        DEMO_ADMIN_ACTOR
+        accessToken
       );
       setAlerts((prev) =>
         prev.map((a) => (a.id === updatedAlert.id ? updatedAlert : a))
       );
-      setActionFeedback('Alert acknowledged (local demonstration session).');
+      setActionFeedback('Alert acknowledged.');
     } catch (err) {
+      if (err?.status === 401) {
+        handleUnauthorized();
+        return;
+      }
       setErrorMessage(err?.message || 'Failed to acknowledge alert.');
     } finally {
       setIsMutating(false);
@@ -267,7 +297,15 @@ export default function AdminCommandCenterPage() {
 
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E3E6E1] bg-white p-4">
         <VenueSelector compact />
-        <div className="flex flex-wrap gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          {!isAdminAuthorized ? (
+            <Link
+              to="/login?redirect=/admin"
+              className="rounded-lg bg-[#142D25] px-3 py-1.5 font-semibold text-white"
+            >
+              Sign in as Venue Admin to edit controls
+            </Link>
+          ) : null}
           {Object.entries(summary.congestion_distribution).map(([lvl, cnt]) => (
             <span
               key={lvl}

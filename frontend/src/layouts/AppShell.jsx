@@ -9,6 +9,7 @@ import {
   LayoutDashboard,
   Menu,
   MessageSquare,
+  QrCode,
   RotateCcw,
   ShoppingBag,
   Ticket,
@@ -20,12 +21,12 @@ import arenaMark from '../assets/arena360-mark.svg';
 import DemoBanner from '../components/DemoBanner';
 import ErrorBoundary from '../components/ErrorBoundary';
 import ProfileMenu from '../components/ProfileMenu';
-import { useDemoRole } from '../hooks/useDemoRole';
+import { useAuth } from '../hooks/useAuth';
 import { useVenue } from '../hooks/useVenue';
 
 export default function AppShell({ children }) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const { demoRole, setDemoRole } = useDemoRole();
+  const { user, isAuthenticated, sessionExpiredMessage, dismissSessionNotice } = useAuth();
   const {
     selectedVenue,
     venueStatus,
@@ -35,13 +36,20 @@ export default function AppShell({ children }) {
   } = useVenue();
   const location = useLocation();
 
+  const authRole = user?.role || 'visitor';
+  const isStaffRole =
+    isAuthenticated &&
+    (authRole === 'admin' ||
+      authRole === 'vendor' ||
+      authRole === 'runner' ||
+      authRole === 'gate_staff');
   const isOpsRoute =
     location.pathname.startsWith('/admin') ||
     location.pathname.startsWith('/vendor') ||
-    location.pathname.startsWith('/runner');
-  const isOpsMode = isOpsRoute || demoRole !== 'visitor';
+    location.pathname.startsWith('/runner') ||
+    location.pathname.startsWith('/gate-validation');
+  const isOpsMode = isOpsRoute || isStaffRole;
 
-  const visitorDisplayName = selectedVenue?.visitor?.name || 'Guest';
   const venueDisplayName = selectedVenue?.name || 'ARENA360';
 
   const visitorNavItems = [
@@ -58,11 +66,16 @@ export default function AppShell({ children }) {
     { to: '/shuttle-parking', label: 'Shuttle & Parking', icon: Bus },
   ];
 
-  const opsNavItems = [
-    { to: '/admin', label: 'Venue Admin', icon: LayoutDashboard },
-    { to: '/vendor', label: 'Food Vendor Kitchen', icon: ChefHat },
-    { to: '/runner', label: 'Delivery Runner', icon: Bike },
+  const allOpsNavItems = [
+    { to: '/admin', label: 'Venue Admin', icon: LayoutDashboard, roles: ['admin'] },
+    { to: '/gate-validation', label: 'Gate Validation', icon: QrCode, roles: ['gate_staff', 'admin'] },
+    { to: '/vendor', label: 'Food Vendor Kitchen', icon: ChefHat, roles: ['vendor', 'admin'] },
+    { to: '/runner', label: 'Delivery Runner', icon: Bike, roles: ['runner', 'admin'] },
   ];
+
+  const opsNavItems = isAuthenticated
+    ? allOpsNavItems.filter((item) => item.roles.includes(authRole))
+    : [];
 
   const mobilePrimaryTabs = [
     { to: '/', label: 'Home', icon: Home, end: true },
@@ -199,11 +212,10 @@ export default function AppShell({ children }) {
               <div className="border-t border-[#25473C] pt-4">
                 <Link
                   to="/"
-                  onClick={() => setDemoRole('visitor')}
                   className="flex min-h-[44px] items-center gap-3 rounded-lg px-3 py-2 text-xs font-medium text-[#B9F34D] hover:bg-[#1F4237]"
                 >
                   <Home className="h-4 w-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
-                  Return to Visitor App
+                  Browse Visitor App
                 </Link>
               </div>
             </div>
@@ -240,7 +252,6 @@ export default function AppShell({ children }) {
           }`}
         >
           <ProfileMenu
-            userName={visitorDisplayName}
             venueName={venueDisplayName}
             isOpsMode={isOpsMode}
           />
@@ -337,14 +348,11 @@ export default function AppShell({ children }) {
                 <div className="border-t border-[#E3E6E1] pt-3">
                   <Link
                     to="/"
-                    onClick={() => {
-                      setDemoRole('visitor');
-                      setMobileMenuOpen(false);
-                    }}
+                    onClick={() => setMobileMenuOpen(false)}
                     className="flex min-h-[44px] items-center gap-3 rounded-lg px-3 py-2 text-xs font-semibold text-[#142D25] hover:bg-[#F2F4F0]"
                   >
                     <Home className="h-4 w-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
-                    Return to Visitor App
+                    Browse Visitor App
                   </Link>
                 </div>
               ) : null}
@@ -352,7 +360,6 @@ export default function AppShell({ children }) {
 
             <div className="border-t border-[#E3E6E1] p-3">
               <ProfileMenu
-                userName={visitorDisplayName}
                 venueName={venueDisplayName}
                 isOpsMode={false}
                 onSwitched={() => setMobileMenuOpen(false)}
@@ -365,6 +372,28 @@ export default function AppShell({ children }) {
       {/* Main Content Area */}
       <div className="flex min-h-screen flex-col lg:pl-64">
         <DemoBanner isAdminView={isOpsMode} />
+        {sessionExpiredMessage ? (
+          <div
+            role="status"
+            className="mx-auto mt-3 flex w-full max-w-6xl items-center justify-between gap-3 px-4 sm:px-6 lg:px-8"
+          >
+            <div className="flex w-full items-center justify-between gap-3 rounded-lg border border-[#E6D5A7] bg-[#FDF9EC] px-4 py-2.5 text-xs text-[#5C4612]">
+              <span>{sessionExpiredMessage}</span>
+              <div className="flex items-center gap-3">
+                <Link to="/login" className="font-bold underline">
+                  Sign in
+                </Link>
+                <button
+                  type="button"
+                  onClick={dismissSessionNotice}
+                  className="underline cursor-pointer"
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : null}
         <main
           id="main-content"
           tabIndex={-1}

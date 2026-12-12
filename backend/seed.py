@@ -8,10 +8,12 @@ locations, sample orders, runners, deliveries, shuttles, and parking zones.
 import argparse
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+import secrets
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 from app.config import get_settings
 from app.database import SessionLocal, build_engine
+from app.security import LOCAL_DEV_ENVIRONMENTS, generate_opaque_token, hash_password
 from app.models import (
     CongestionAlert,
     Delivery,
@@ -292,22 +294,96 @@ SEED_VENUES = [
 ]
 
 
-def seed_database(db: Session) -> dict[str, int]:
+_DEMO_HASH_CACHE: dict[str, str] = {}
+
+
+def _resolve_demo_password_hash(explicit_password: str | None = None) -> str | None:
+    settings = get_settings()
+    if settings.environment.lower() not in LOCAL_DEV_ENVIRONMENTS:
+        return None
+    raw = explicit_password or settings.demo_account_password or ""
+    if not raw.strip():
+        raw = secrets.token_urlsafe(16)
+    if raw not in _DEMO_HASH_CACHE:
+        _DEMO_HASH_CACHE[raw] = hash_password(raw)
+    return _DEMO_HASH_CACHE[raw]
+
+
+def seed_database(db: Session, demo_password: str | None = None) -> dict[str, int]:
     counts = {"venues": 0, "gates": 0, "vendors": 0, "menu_items": 0, "locations": 0}
+    demo_pw_hash = _resolve_demo_password_hash(demo_password)
 
     for entry in SEED_VENUES:
         v_data = entry["venue"]
         venue_id = v_data["id"]
+        venue_short = venue_id.split("-")[0]
 
         db.merge(Venue(**v_data, is_demo=True))
         db.flush()
         counts["venues"] += 1
 
         visitor = entry["visitor"]
-        db.merge(User(id=visitor["id"], venue_id=venue_id, display_name=visitor["display_name"], role="visitor", membership_tier=visitor["membership_tier"], is_demo=True))
+        visitor_email = f"visitor.{venue_short}@arena360.demo"
+        db.merge(
+            User(
+                id=visitor["id"],
+                venue_id=venue_id,
+                email=visitor_email,
+                password_hash=demo_pw_hash,
+                display_name=visitor["display_name"],
+                role="visitor",
+                membership_tier=visitor["membership_tier"],
+                is_active=True,
+                is_demo=True,
+            )
+        )
+
+        # Development-only role accounts for admin, gate_staff, runner, and vendors
+        if demo_pw_hash:
+            db.merge(
+                User(
+                    id=f"adm-{venue_short}-1",
+                    venue_id=venue_id,
+                    email=f"admin.{venue_short}@arena360.demo",
+                    password_hash=demo_pw_hash,
+                    display_name=f"{v_data['name']} Admin",
+                    role="admin",
+                    membership_tier="Operations Admin",
+                    is_active=True,
+                    is_demo=True,
+                )
+            )
+            db.merge(
+                User(
+                    id=f"stf-{venue_short}-1",
+                    venue_id=venue_id,
+                    email=f"staff.{venue_short}@arena360.demo",
+                    password_hash=demo_pw_hash,
+                    display_name=f"{v_data['name']} Gate Staff",
+                    role="gate_staff",
+                    membership_tier="Gate Operations",
+                    is_active=True,
+                    is_demo=True,
+                )
+            )
 
         runner = entry["runner"]
         db.merge(DeliveryRunner(id=runner["id"], venue_id=venue_id, display_name=runner["display_name"], status="delivering", is_demo=True))
+        if demo_pw_hash:
+            db.merge(
+                User(
+                    id=f"usr-{runner['id']}",
+                    venue_id=venue_id,
+                    email=f"runner.{venue_short}@arena360.demo",
+                    password_hash=demo_pw_hash,
+                    display_name=runner["display_name"],
+                    role="runner",
+                    runner_id=runner["id"],
+                    membership_tier="Delivery Runner",
+                    is_active=True,
+                    is_demo=True,
+                )
+            )
         db.flush()
 
         now_utc = datetime.now(timezone.utc)
@@ -349,12 +425,20 @@ def seed_database(db: Session) -> dict[str, int]:
         db.flush()
 
         t = entry["ticket"]
+        existing_ticket = db.scalar(select(Ticket).where(Ticket.id == t["id"]))
+        qr_token = (
+            existing_ticket.qr_token
+            if existing_ticket and existing_ticket.qr_token
+            else generate_opaque_token(24)
+        )
+        entry_status = existing_ticket.entry_status if existing_ticket else "unused"
         db.merge(
             Ticket(
                 id=t["id"],
                 venue_id=venue_id,
                 user_id=visitor["id"],
                 pass_code=t["pass_code"],
+                qr_token=qr_token,
                 title=t["title"],
                 subtitle=t["subtitle"],
                 tier=t["tier"],
@@ -363,6 +447,10 @@ def seed_database(db: Session) -> dict[str, int]:
                 date_display=t["date_display"],
                 location_meta=t["location_meta"],
                 status="Sample Pass",
+                requires_accessible=False,
+                valid_from=now_utc - timedelta(hours=2),
+                valid_until=now_utc + timedelta(hours=16),
+                entry_status=entry_status,
                 is_demo=True,
             )
         )
@@ -447,6 +535,21 @@ def seed_database(db: Session) -> dict[str, int]:
                     is_demo=True,
                 )
             )
+            if demo_pw_hash:
+                db.merge(
+                    User(
+                        id=f"usr-{vn['id']}",
+                        venue_id=venue_id,
+                        email=f"vendor.{vn['id']}@arena360.demo",
+                        password_hash=demo_pw_hash,
+                        display_name=f"{vn['name']} Kitchen",
+                        role="vendor",
+                        vendor_id=vn["id"],
+                        membership_tier="Vendor Staff",
+                        is_active=True,
+                        is_demo=True,
+                    )
+                )
             counts["vendors"] += 1
         db.flush()
 

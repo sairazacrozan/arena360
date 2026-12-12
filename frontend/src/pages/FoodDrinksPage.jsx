@@ -18,11 +18,13 @@ import {
   UtensilsCrossed,
   X,
 } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import DeliveryLocationSelector from '../components/DeliveryLocationSelector';
 import OrderTrackingPreview from '../components/OrderTrackingPreview';
 import PageHeader from '../components/PageHeader';
 import SmartImage from '../components/SmartImage';
 import VenueSelector from '../components/VenueSelector';
+import { useAuth } from '../hooks/useAuth';
 import { useVenue } from '../hooks/useVenue';
 import { apiClient } from '../services/apiClient';
 import { formatCurrency } from '../utils/formatters';
@@ -81,6 +83,7 @@ function generateIdempotencyKey() {
 }
 
 export default function FoodDrinksPage() {
+  const { user, accessToken, isAuthenticated, handleUnauthorized } = useAuth();
   const {
     selectedVenue,
     selectedLocation,
@@ -126,13 +129,8 @@ export default function FoodDrinksPage() {
   const [ordersError, setOrdersError] = useState('');
   const [cancellingOrderId, setCancellingOrderId] = useState(null);
 
-  const visitorActor = useMemo(
-    () => ({
-      role: 'visitor',
-      actorId: selectedVenue.visitor.id || 'usr-kva-1',
-    }),
-    [selectedVenue.visitor.id]
-  );
+  const authUserId = user?.id || null;
+  const authVenueId = selectedVenue.id;
 
   const activeScheduledIso =
     scheduledSlots.some((s) => s.iso === selectedScheduledIso)
@@ -146,18 +144,22 @@ export default function FoodDrinksPage() {
 
   const fetchOrders = useCallback(
     async ({ silent = false } = {}) => {
-      if (!selectedVenue.visitor.id) return;
+      if (!isAuthenticated || !accessToken || !authUserId) return;
       if (!silent) {
         setOrdersLoading(true);
       }
       setOrdersError('');
       try {
         const list = await apiClient.listOrders(
-          { venueId: selectedVenue.id, userId: selectedVenue.visitor.id },
-          visitorActor
+          { venueId: authVenueId, userId: authUserId },
+          accessToken
         );
         setOrders(list);
       } catch (err) {
+        if (err?.status === 401) {
+          handleUnauthorized();
+          return;
+        }
         setOrdersError(err?.message || 'Could not load your orders.');
       } finally {
         if (!silent) {
@@ -165,16 +167,16 @@ export default function FoodDrinksPage() {
         }
       }
     },
-    [selectedVenue.id, selectedVenue.visitor.id, visitorActor]
+    [isAuthenticated, accessToken, authVenueId, authUserId, handleUnauthorized]
   );
 
   useEffect(() => {
-    if (activeTab !== 'track') return undefined;
+    if (activeTab !== 'track' || !isAuthenticated) return undefined;
     const timer = window.setTimeout(() => {
       fetchOrders();
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [activeTab, fetchOrders]);
+  }, [activeTab, isAuthenticated, fetchOrders]);
 
   const trackedCheckoutOrders = useMemo(() => {
     if (orders.length === 0) return [];
@@ -258,6 +260,10 @@ export default function FoodDrinksPage() {
   };
 
   const handlePlaceOrder = async () => {
+    if (!isAuthenticated || !accessToken || !authUserId) {
+      setCheckoutError('Please sign in to complete your SeatServe order. Your tray is saved.');
+      return;
+    }
     if (!reviewConfirmed || cartEntries.length === 0 || submittingOrder) {
       return;
     }
@@ -268,7 +274,7 @@ export default function FoodDrinksPage() {
     try {
       const payload = {
         venue_id: selectedVenue.id,
-        user_id: visitorActor.actorId,
+        user_id: authUserId,
         delivery_location_id: selectedLocation.id,
         delivery_mode: deliveryMode,
         scheduled_at: deliveryMode === 'scheduled' ? activeScheduledIso : null,
@@ -282,7 +288,7 @@ export default function FoodDrinksPage() {
 
       const checkout = await apiClient.createCheckout(
         payload,
-        visitorActor,
+        accessToken,
         idempotencyKey
       );
 
@@ -299,6 +305,10 @@ export default function FoodDrinksPage() {
       setStep(1);
       setActiveTab('track');
     } catch (err) {
+      if (err?.status === 401) {
+        handleUnauthorized();
+        return;
+      }
       setCheckoutError(
         err?.message || 'Unable to place your order right now. Please try again.'
       );
@@ -308,12 +318,17 @@ export default function FoodDrinksPage() {
   };
 
   const handleCancelOrder = async (orderId) => {
+    if (!accessToken) return;
     setCancellingOrderId(orderId);
     setOrdersError('');
     try {
-      const updated = await apiClient.cancelOrder(orderId, visitorActor);
+      const updated = await apiClient.cancelOrder(orderId, accessToken);
       setOrders((prev) => prev.map((o) => (o.id === updated.id ? updated : o)));
     } catch (err) {
+      if (err?.status === 401) {
+        handleUnauthorized();
+        return;
+      }
       setOrdersError(err?.message || 'Could not cancel this order.');
     } finally {
       setCancellingOrderId(null);
@@ -362,6 +377,22 @@ export default function FoodDrinksPage() {
       </div>
 
       {activeTab === 'track' ? (
+        !isAuthenticated ? (
+          <div className="rounded-xl border border-[#E3E6E1] bg-white p-8 text-center space-y-3">
+            <h2 className="font-display text-lg font-bold text-[#18221D]">
+              Sign in to track your orders
+            </h2>
+            <p className="text-sm text-[#46534D]">
+              Order status and delivery history are tied to your authenticated visitor account.
+            </p>
+            <Link
+              to="/login?redirect=/food"
+              className="inline-flex min-h-[44px] items-center rounded-lg bg-[#142D25] px-5 py-2.5 text-sm font-semibold text-white"
+            >
+              Sign In
+            </Link>
+          </div>
+        ) : (
         <div className="space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-xs text-[#46534D]">
@@ -498,6 +529,7 @@ export default function FoodDrinksPage() {
             </div>
           )}
         </div>
+        )
       ) : (
         <>
           {/* 4-Step Ordering Stepper */}
@@ -1099,20 +1131,29 @@ export default function FoodDrinksPage() {
                       Back to timing
                     </button>
 
-                    <button
-                      type="button"
-                      disabled={!reviewConfirmed || cartEntries.length === 0 || submittingOrder}
-                      onClick={handlePlaceOrder}
-                      className={`inline-flex min-h-[48px] items-center gap-2 rounded-lg px-5 py-2.5 text-sm font-bold ${
-                        !reviewConfirmed || cartEntries.length === 0 || submittingOrder
-                          ? 'border border-[#D8DED9] bg-[#F2F4F0] text-[#5B6862] cursor-not-allowed'
-                          : 'bg-[#142D25] text-white hover:bg-[#1C3D32] cursor-pointer'
-                      }`}
-                    >
-                      {submittingOrder
-                        ? 'Placing order...'
-                        : `Place Demo Order (${formatCurrency(cartSubtotal)})`}
-                    </button>
+                    {!isAuthenticated ? (
+                      <Link
+                        to="/login?redirect=/food"
+                        className="inline-flex min-h-[48px] items-center gap-2 rounded-lg bg-[#142D25] px-5 py-2.5 text-sm font-bold text-white hover:bg-[#1C3D32]"
+                      >
+                        Sign in to Place Order
+                      </Link>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={!reviewConfirmed || cartEntries.length === 0 || submittingOrder}
+                        onClick={handlePlaceOrder}
+                        className={`inline-flex min-h-[48px] items-center gap-2 rounded-lg px-5 py-2.5 text-sm font-bold ${
+                          !reviewConfirmed || cartEntries.length === 0 || submittingOrder
+                            ? 'border border-[#D8DED9] bg-[#F2F4F0] text-[#5B6862] cursor-not-allowed'
+                            : 'bg-[#142D25] text-white hover:bg-[#1C3D32] cursor-pointer'
+                        }`}
+                      >
+                        {submittingOrder
+                          ? 'Placing order...'
+                          : `Place Demo Order (${formatCurrency(cartSubtotal)})`}
+                      </button>
+                    )}
                   </div>
                 </section>
               ) : null}

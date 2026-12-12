@@ -39,7 +39,7 @@ from app.schemas.gateflow import (
     SimulateQueuesResponse,
     VenueGateFlowResponse,
 )
-from app.security import DemoActor
+from app.security import AuthenticatedUser
 from seed import SEED_VENUES
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -648,16 +648,18 @@ def _sync_gate_derived_columns(gate: EntranceGate) -> None:
     gate.operating_status = _status_from_congestion(cong, gate.operating_status)
 
 
-def get_venue_gateflow(
+def _resolve_ticket_for_gateflow(
     db: Session,
     venue_id: str,
-    ticket_id: str | None = None,
-) -> VenueGateFlowResponse:
-    settings = get_settings()
-    venue = _get_venue_or_404(db, venue_id)
-    now_utc = _utc_now()
-
+    ticket_id: str | None,
+    actor: AuthenticatedUser | None,
+) -> Ticket | None:
     if ticket_id is not None:
+        if actor is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Please sign in to check recommendations for your personal pass.",
+            )
         ticket = db.scalar(select(Ticket).where(Ticket.id == ticket_id))
         if ticket is None:
             raise HTTPException(
@@ -669,12 +671,39 @@ def get_venue_gateflow(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Ticket '{ticket_id}' does not belong to venue '{venue_id}'.",
             )
-        resolved_ticket_id = ticket.id
-    else:
-        default_ticket = db.scalar(
-            select(Ticket).where(Ticket.venue_id == venue_id).order_by(Ticket.id.asc())
+        if actor.role == "visitor" and ticket.user_id != actor.user_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: you cannot select another person's pass.",
+            )
+        if actor.role in ("admin", "gate_staff") and ticket.venue_id != actor.venue_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Cross-venue pass access is not permitted.",
+            )
+        return ticket
+
+    if actor is not None and actor.role == "visitor":
+        return db.scalar(
+            select(Ticket)
+            .where(Ticket.venue_id == venue_id, Ticket.user_id == actor.user_id)
+            .order_by(Ticket.created_at.desc(), Ticket.id.asc())
         )
-        resolved_ticket_id = default_ticket.id if default_ticket else None
+    return None
+
+
+def get_venue_gateflow(
+    db: Session,
+    venue_id: str,
+    ticket_id: str | None = None,
+    actor: AuthenticatedUser | None = None,
+) -> VenueGateFlowResponse:
+    settings = get_settings()
+    venue = _get_venue_or_404(db, venue_id)
+    now_utc = _utc_now()
+
+    resolved_ticket = _resolve_ticket_for_gateflow(db, venue_id, ticket_id, actor)
+    resolved_ticket_id = resolved_ticket.id if resolved_ticket else None
 
     _prune_expired_allocations(db, venue_id, now_utc)
     alloc_map = _active_allocations_map(db, venue_id, now_utc)
@@ -841,30 +870,17 @@ def recommend_gate(
     db: Session,
     venue_id: str,
     payload: GateRecommendationRequest,
+    actor: AuthenticatedUser | None = None,
 ) -> GateRecommendationResponse:
     settings = get_settings()
     _get_venue_or_404(db, venue_id)
     now_utc = _utc_now()
 
-    resolved_ticket_id: str | None = None
-    if payload.ticket_id is not None:
-        ticket = db.scalar(select(Ticket).where(Ticket.id == payload.ticket_id))
-        if ticket is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Ticket '{payload.ticket_id}' was not found.",
-            )
-        if ticket.venue_id != venue_id:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Ticket '{payload.ticket_id}' does not belong to venue '{venue_id}'.",
-            )
-        resolved_ticket_id = ticket.id
-    else:
-        default_ticket = db.scalar(
-            select(Ticket).where(Ticket.venue_id == venue_id).order_by(Ticket.id.asc())
-        )
-        resolved_ticket_id = default_ticket.id if default_ticket else None
+    resolved_ticket = _resolve_ticket_for_gateflow(db, venue_id, payload.ticket_id, actor)
+    resolved_ticket_id = resolved_ticket.id if resolved_ticket else None
+    effective_require_accessible = bool(
+        payload.require_accessible or (resolved_ticket and resolved_ticket.requires_accessible)
+    )
 
     if payload.user_id is not None:
         user = db.scalar(select(User).where(User.id == payload.user_id))
@@ -959,7 +975,7 @@ def recommend_gate(
                 )
             )
             continue
-        if payload.require_accessible and not gate.is_accessible:
+        if effective_require_accessible and not gate.is_accessible:
             excluded.append(
                 GateExclusionReasonSchema(
                     gate_id=gate.id,
@@ -1020,7 +1036,7 @@ def recommend_gate(
         return GateRecommendationResponse(
             venue_id=venue_id,
             ticket_id=resolved_ticket_id,
-            require_accessible=payload.require_accessible,
+            require_accessible=effective_require_accessible,
             party_size=payload.party_size,
             has_recommendation=False,
             recommended_gate=None,
@@ -1082,7 +1098,7 @@ def recommend_gate(
     return GateRecommendationResponse(
         venue_id=venue_id,
         ticket_id=resolved_ticket_id,
-        require_accessible=payload.require_accessible,
+        require_accessible=effective_require_accessible,
         party_size=payload.party_size,
         has_recommendation=True,
         recommended_gate=best,
@@ -1134,13 +1150,18 @@ def update_admin_gate(
     db: Session,
     gate_id: str,
     payload: AdminGateUpdateRequest,
-    actor: DemoActor,
+    actor: AuthenticatedUser,
 ) -> VenueGateFlowResponse:
     gate = db.scalar(select(EntranceGate).where(EntranceGate.id == gate_id))
     if gate is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Entrance gate '{gate_id}' was not found.",
+        )
+    if gate.venue_id != actor.venue_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cross-venue gate management is not permitted.",
         )
 
     now_utc = _utc_now()
@@ -1179,13 +1200,18 @@ def update_admin_gate(
 def acknowledge_alert(
     db: Session,
     alert_id: str,
-    actor: DemoActor,
+    actor: AuthenticatedUser,
 ) -> CongestionAlertDetailSchema:
     alert = db.scalar(select(CongestionAlert).where(CongestionAlert.id == alert_id))
     if alert is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Congestion alert '{alert_id}' was not found.",
+        )
+    if alert.venue_id != actor.venue_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cross-venue alert acknowledgement is not permitted.",
         )
     now_utc = _utc_now()
     alert.is_acknowledged = True
@@ -1215,9 +1241,14 @@ def simulate_venue_queues(
     db: Session,
     venue_id: str,
     payload: SimulateQueuesRequest,
-    actor: DemoActor,
+    actor: AuthenticatedUser,
 ) -> SimulateQueuesResponse:
     _get_venue_or_404(db, venue_id)
+    if venue_id != actor.venue_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cross-venue queue simulation is not permitted.",
+        )
     now_utc = _utc_now()
     gates = list(
         db.scalars(

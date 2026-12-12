@@ -124,12 +124,17 @@ class Ticket(Base):
     __tablename__ = "tickets"
     __table_args__ = (
         UniqueConstraint("id", "venue_id", name="uq_tickets_id_venue"),
+        CheckConstraint(
+            "entry_status IN ('unused', 'used', 'revoked', 'expired')",
+            name="ck_tickets_entry_status",
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     venue_id: Mapped[str] = mapped_column(ForeignKey("venues.id", ondelete="CASCADE"), nullable=False, index=True)
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     pass_code: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    qr_token: Mapped[str | None] = mapped_column(String(96), unique=True, nullable=True, index=True)
     title: Mapped[str] = mapped_column(String(160), nullable=False)
     subtitle: Mapped[str] = mapped_column(String(160), nullable=False)
     tier: Mapped[str] = mapped_column(String(80), nullable=False)
@@ -138,8 +143,36 @@ class Ticket(Base):
     date_display: Mapped[str] = mapped_column(String(80), nullable=False)
     location_meta: Mapped[str] = mapped_column(String(255), nullable=False, default="")
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="Sample Pass")
+    requires_accessible: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    valid_from: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    valid_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    entry_status: Mapped[str] = mapped_column(String(24), nullable=False, default="unused")
+    validated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    validated_gate_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    validated_by_user_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     is_demo: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class TicketValidationLog(Base):
+    __tablename__ = "ticket_validation_logs"
+    __table_args__ = (
+        CheckConstraint(
+            "outcome IN ('valid', 'already_used', 'wrong_gate', 'invalid_or_expired', 'wrong_venue', 'gate_unavailable')",
+            name="ck_ticket_validation_outcome",
+        ),
+        Index("ix_ticket_validation_venue_time", "venue_id", "validated_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    venue_id: Mapped[str] = mapped_column(ForeignKey("venues.id", ondelete="CASCADE"), nullable=False, index=True)
+    ticket_id: Mapped[str | None] = mapped_column(ForeignKey("tickets.id", ondelete="SET NULL"), nullable=True, index=True)
+    submitted_reference: Mapped[str] = mapped_column(String(128), nullable=False)
+    gate_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    staff_user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    outcome: Mapped[str] = mapped_column(String(24), nullable=False)
+    message: Mapped[str] = mapped_column(String(255), nullable=False)
+    validated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
 
 
 class TicketGateEligibility(Base):

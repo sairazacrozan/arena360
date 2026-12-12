@@ -1,9 +1,11 @@
 from functools import lru_cache
 from pathlib import Path
+import secrets
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
+_EPHEMERAL_FALLBACK_JWT_SECRET = secrets.token_urlsafe(48)
 
 
 def normalize_psycopg_url(url: str) -> str:
@@ -28,9 +30,23 @@ class Settings(BaseSettings):
     dev_database_url_unpooled: str | None = None
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
     environment: str = "development"
-    enable_demo_mutations: bool = True
+    enable_demo_mutations: bool = False
+    jwt_secret_key: str = ""
+    jwt_algorithm: str = "HS256"
+    jwt_access_token_expire_minutes: int = 30
+    jwt_refresh_token_expire_days: int = 7
+    cookie_secure: bool = False
+    demo_account_password: str = ""
     gateflow_stale_telemetry_mins: int = 15
     gateflow_allocation_ttl_mins: int = 5
+
+    @property
+    def effective_jwt_secret(self) -> str:
+        if self.jwt_secret_key and len(self.jwt_secret_key.strip()) >= 16:
+            return self.jwt_secret_key.strip()
+        if self.environment.lower() == "production":
+            raise ValueError("JWT_SECRET_KEY (>= 16 chars) must be set in production.")
+        return _EPHEMERAL_FALLBACK_JWT_SECRET
 
     @property
     def effective_database_url(self) -> str:

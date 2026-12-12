@@ -13,7 +13,9 @@ from app.models import (
     GateQueueSnapshot,
     GateRedistributionAllocation,
     TicketGateEligibility,
+    User,
 )
+from app.security import create_access_token
 from app.services import gateflow_service
 
 
@@ -34,12 +36,18 @@ def client_with_db(seeded_session_factory):
     app.dependency_overrides.clear()
 
 
-def _admin_headers(admin_id="admin-demo-1"):
-    return {"X-Demo-Role": "admin", "X-Demo-Actor-Id": admin_id}
+def _admin_headers(admin_id="adm-kaveri-1", venue_id="kaveri-arena"):
+    token, _ = create_access_token(
+        User(id=admin_id, venue_id=venue_id, display_name="Admin", role="admin")
+    )
+    return {"Authorization": f"Bearer {token}"}
 
 
-def _visitor_headers(visitor_id="usr-kva-1"):
-    return {"X-Demo-Role": "visitor", "X-Demo-Actor-Id": visitor_id}
+def _visitor_headers(visitor_id="usr-kva-1", venue_id="kaveri-arena"):
+    token, _ = create_access_token(
+        User(id=visitor_id, venue_id=venue_id, display_name="Visitor", role="visitor")
+    )
+    return {"Authorization": f"Bearer {token}"}
 
 
 def test_queue_estimation_zero_capacity_closed_and_classification():
@@ -124,6 +132,7 @@ def test_eligibility_accessibility_stale_cross_venue_and_no_gate(client_with_db)
     r_bad_tkt = client.post(
         "/api/venues/kaveri-arena/gate-recommendations",
         json={"ticket_id": "wp-pass-1", "reserve_allocation": False},
+        headers=_visitor_headers("usr-kva-1", "kaveri-arena"),
     )
     assert r_bad_tkt.status_code == 400
 
@@ -139,6 +148,7 @@ def test_eligibility_accessibility_stale_cross_venue_and_no_gate(client_with_db)
             "require_accessible": True,
             "reserve_allocation": False,
         },
+        headers=_visitor_headers("usr-ap-1", "aravalli-park"),
     )
     assert r_acc.status_code == 200
     acc_body = r_acc.json()
@@ -155,6 +165,7 @@ def test_eligibility_accessibility_stale_cross_venue_and_no_gate(client_with_db)
     r_stale = client.post(
         "/api/venues/kaveri-arena/gate-recommendations",
         json={"ticket_id": "tkt-90421", "reserve_allocation": False},
+        headers=_visitor_headers("usr-kva-1", "kaveri-arena"),
     )
     assert r_stale.status_code == 200
     stale_body = r_stale.json()
@@ -174,6 +185,7 @@ def test_eligibility_accessibility_stale_cross_venue_and_no_gate(client_with_db)
     r_none = client.post(
         "/api/venues/kaveri-arena/gate-recommendations",
         json={"ticket_id": "tkt-90421", "reserve_allocation": False},
+        headers=_visitor_headers("usr-kva-1", "kaveri-arena"),
     )
     assert r_none.status_code == 200
     none_body = r_none.json()
@@ -225,6 +237,7 @@ def test_redistribution_capacity_expiration_and_concurrency(client_with_db):
                 "party_size": party_size,
                 "reserve_allocation": True,
             },
+            headers=_visitor_headers("usr-nl-1", "neela-lagoon"),
         )
 
     # 3 concurrent requests of party_size=5 -> at most 2 can fit into wp-gate-cabana (20 + 10 = 30 cap),
@@ -262,8 +275,18 @@ def test_admin_permissions_env_restriction_and_alert_dedup(client_with_db, monke
     )
     assert r_vis.status_code == 403
 
-    # Production environment disables demo admin mutations -> 403
+    # Disabled by default when enable_demo_mutations is False
     settings = get_settings()
+    monkeypatch.setattr(settings, "enable_demo_mutations", False)
+    r_disabled = client.post(
+        "/api/admin/venues/kaveri-arena/simulate-queues",
+        json={"action": "reset"},
+        headers=_admin_headers(),
+    )
+    assert r_disabled.status_code == 403
+
+    # Production environment disables demo admin mutations -> 403 even if flag flipped
+    monkeypatch.setattr(settings, "enable_demo_mutations", True)
     monkeypatch.setattr(settings, "environment", "production")
     r_prod = client.post(
         "/api/admin/venues/kaveri-arena/simulate-queues",
@@ -297,8 +320,9 @@ def test_admin_permissions_env_restriction_and_alert_dedup(client_with_db, monke
 
 
 @pytest.mark.api
-def test_e2e_congestion_alert_recommendation_and_counter_relief_across_all_venues(client_with_db):
+def test_e2e_congestion_alert_recommendation_and_counter_relief_across_all_venues(client_with_db, monkeypatch):
     client, _ = client_with_db
+    monkeypatch.setattr(get_settings(), "enable_demo_mutations", True)
 
     # Verify GateFlow across all 5 seeded venues first
     venues = client.get("/api/venues").json()
@@ -342,6 +366,7 @@ def test_e2e_congestion_alert_recommendation_and_counter_relief_across_all_venue
     r_rec = client.post(
         "/api/venues/kaveri-arena/gate-recommendations",
         json={"ticket_id": "tkt-90421", "reserve_allocation": True},
+        headers=_visitor_headers("usr-kva-1", "kaveri-arena"),
     )
     assert r_rec.status_code == 200
     assert r_rec.json()["recommended_gate"]["gate"]["id"] == "gate-b"

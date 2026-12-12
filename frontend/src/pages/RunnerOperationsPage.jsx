@@ -10,8 +10,10 @@ import {
   Store,
   UserCheck,
 } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import PageHeader from '../components/PageHeader';
 import VenueSelector from '../components/VenueSelector';
+import { useAuth } from '../hooks/useAuth';
 import { useVenue } from '../hooks/useVenue';
 import { apiClient } from '../services/apiClient';
 import { formatCurrency } from '../utils/formatters';
@@ -136,8 +138,18 @@ function DeliveryCard({ delivery, onUpdateStatus, busyDeliveryId }) {
 }
 
 export default function RunnerOperationsPage() {
-  const { selectedVenue, isLoadingVenue } = useVenue();
+  const { user, accessToken, isAuthenticated, handleUnauthorized } = useAuth();
+  const { selectedVenue, isLoadingVenue, setSelectedVenueId } = useVenue();
   const runners = useMemo(() => selectedVenue?.runners || [], [selectedVenue]);
+
+  const isRunnerAuthorized =
+    isAuthenticated && (user?.role === 'runner' || user?.role === 'admin');
+
+  useEffect(() => {
+    if (user?.venue_id && selectedVenue?.id !== user.venue_id) {
+      setSelectedVenueId(user.venue_id);
+    }
+  }, [user?.venue_id, selectedVenue?.id, setSelectedVenueId]);
 
   const [selectedRunnerId, setSelectedRunnerId] = useState('');
   const [deliveriesData, setDeliveriesData] = useState(null);
@@ -147,11 +159,14 @@ export default function RunnerOperationsPage() {
   const [busyDeliveryId, setBusyDeliveryId] = useState('');
 
   const activeRunnerId = useMemo(() => {
+    if (user?.role === 'runner' && user?.runner_id) {
+      return user.runner_id;
+    }
     if (runners.some((r) => r.id === selectedRunnerId)) {
       return selectedRunnerId;
     }
     return runners[0]?.id || '';
-  }, [runners, selectedRunnerId]);
+  }, [user?.role, user?.runner_id, runners, selectedRunnerId]);
 
   const fallbackRunner = useMemo(
     () => runners.find((r) => r.id === activeRunnerId) || null,
@@ -159,42 +174,45 @@ export default function RunnerOperationsPage() {
   );
 
   const loadDeliveries = useCallback(async () => {
-    if (!activeRunnerId) return;
+    if (!isRunnerAuthorized || !accessToken || !activeRunnerId) return;
     setIsLoadingDeliveries(true);
     setErrorMessage('');
     try {
-      const response = await apiClient.listRunnerDeliveries(activeRunnerId, {
-        role: 'runner',
-        actorId: activeRunnerId,
-      });
+      const response = await apiClient.listRunnerDeliveries(activeRunnerId, accessToken);
       setDeliveriesData(response);
     } catch (err) {
+      if (err?.status === 401) {
+        handleUnauthorized();
+        return;
+      }
       setErrorMessage(
         err?.message || 'Unable to load assigned deliveries right now.'
       );
     } finally {
       setIsLoadingDeliveries(false);
     }
-  }, [activeRunnerId]);
+  }, [isRunnerAuthorized, accessToken, activeRunnerId, handleUnauthorized]);
 
   useEffect(() => {
+    if (!isRunnerAuthorized) return undefined;
     const timer = window.setTimeout(() => {
       loadDeliveries();
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [loadDeliveries]);
+  }, [isRunnerAuthorized, loadDeliveries]);
 
   const handleUpdateDeliveryStatus = async (deliveryId, nextStatus) => {
-    if (!activeRunnerId || busyDeliveryId) return;
+    if (!accessToken || !activeRunnerId || busyDeliveryId) return;
     setBusyDeliveryId(deliveryId);
     setActionError('');
     try {
-      await apiClient.updateDeliveryStatus(deliveryId, nextStatus, {
-        role: 'runner',
-        actorId: activeRunnerId,
-      });
+      await apiClient.updateDeliveryStatus(deliveryId, nextStatus, accessToken);
       await loadDeliveries();
     } catch (err) {
+      if (err?.status === 401) {
+        handleUnauthorized();
+        return;
+      }
       setActionError(err?.message || 'Failed to update delivery status.');
     } finally {
       setBusyDeliveryId('');
@@ -204,6 +222,33 @@ export default function RunnerOperationsPage() {
   const runnerInfo = deliveriesData?.runner || fallbackRunner;
   const activeDeliveries = deliveriesData?.active_deliveries || [];
   const completedDeliveries = deliveriesData?.completed_deliveries || [];
+
+  if (!isRunnerAuthorized) {
+    return (
+      <div className="space-y-6">
+        <PageHeader
+          title="Runner Dispatch Queue"
+          subtitle="Authenticated delivery runner or venue administrator sign-in is required."
+        />
+        <div className="rounded-xl border border-[#E3E6E1] bg-white p-8 text-center space-y-3">
+          <h2 className="font-display text-lg font-bold text-[#18221D]">
+            {isAuthenticated
+              ? `Role '${user?.role}' cannot access runner dispatches`
+              : 'Runner Sign-In Required'}
+          </h2>
+          <p className="text-sm text-[#46534D]">
+            Sign in with a delivery runner or administrator account to manage pickups and drop-offs.
+          </p>
+          <Link
+            to="/login?redirect=/runner"
+            className="inline-flex min-h-[44px] items-center rounded-lg bg-[#142D25] px-5 py-2.5 text-sm font-semibold text-white"
+          >
+            Sign In
+          </Link>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -223,12 +268,12 @@ export default function RunnerOperationsPage() {
               htmlFor="runner-actor-select"
               className="block text-xs font-semibold uppercase tracking-wide text-[#526059]"
             >
-              Active Runner (Demo Role)
+              Active Runner ({user?.role === 'admin' ? 'Admin View' : 'Authenticated'})
             </label>
             <select
               id="runner-actor-select"
               value={activeRunnerId}
-              disabled={isLoadingVenue || runners.length === 0}
+              disabled={isLoadingVenue || runners.length === 0 || user?.role === 'runner'}
               onChange={(e) => setSelectedRunnerId(e.target.value)}
               className="mt-1 min-h-[44px] rounded-lg border border-[#D5DDD6] bg-[#FAFAF7] px-3 py-1.5 text-sm font-semibold text-[#18221D] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#142D25]"
             >

@@ -47,7 +47,7 @@ class User(Base):
     __tablename__ = "users"
     __table_args__ = (
         CheckConstraint(
-            "role IN ('visitor', 'admin', 'vendor', 'runner')",
+            "role IN ('visitor', 'admin', 'vendor', 'runner', 'gate_staff')",
             name="ck_users_role",
         ),
         Index("ix_users_venue_role", "venue_id", "role"),
@@ -55,10 +55,30 @@ class User(Base):
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     venue_id: Mapped[str] = mapped_column(ForeignKey("venues.id", ondelete="CASCADE"), nullable=False, index=True)
+    email: Mapped[str | None] = mapped_column(String(160), unique=True, nullable=True, index=True)
+    password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
     display_name: Mapped[str] = mapped_column(String(120), nullable=False)
     role: Mapped[str] = mapped_column(String(32), nullable=False, default="visitor")
+    vendor_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    runner_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     membership_tier: Mapped[str] = mapped_column(String(80), nullable=False, default="Guest")
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     is_demo: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
 
     venue: Mapped["Venue"] = relationship(back_populates="users")
+
+
+class RefreshSession(Base):
+    __tablename__ = "refresh_sessions"
+    __table_args__ = (
+        Index("ix_refresh_sessions_user_expires", "user_id", "expires_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    token_hash: Mapped[str] = mapped_column(String(128), unique=True, nullable=False, index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)

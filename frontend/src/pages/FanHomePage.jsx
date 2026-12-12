@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   Accessibility,
   ArrowRight,
@@ -23,6 +23,7 @@ import SmartImage from '../components/SmartImage';
 import StatusPill from '../components/StatusPill';
 import TicketCard from '../components/TicketCard';
 import VenueSelector from '../components/VenueSelector';
+import { useAuth } from '../hooks/useAuth';
 import { useVenue } from '../hooks/useVenue';
 import { apiClient } from '../services/apiClient';
 import {
@@ -34,6 +35,7 @@ import {
 } from '../utils/formatters';
 
 export default function FanHomePage() {
+  const { user, accessToken, isAuthenticated } = useAuth();
   const {
     selectedVenue,
     selectedLocation,
@@ -45,17 +47,18 @@ export default function FanHomePage() {
 
   const [latestOrder, setLatestOrder] = useState(null);
 
-  const visitorActor = useMemo(
-    () => ({ role: 'visitor', actorId: selectedVenue.visitor.id || '' }),
-    [selectedVenue.visitor.id]
-  );
+  const authUserId = user?.id || null;
+  const venueId = selectedVenue.id;
 
   const loadLatestOrder = useCallback(async () => {
-    if (!visitorActor.actorId) return;
+    if (!isAuthenticated || !accessToken || !authUserId) {
+      setLatestOrder(null);
+      return;
+    }
     try {
       const list = await apiClient.listOrders(
-        { venueId: selectedVenue.id, userId: visitorActor.actorId },
-        visitorActor
+        { venueId, userId: authUserId },
+        accessToken
       );
       if (list.length > 0) {
         const chosen = activeOrderId
@@ -68,7 +71,7 @@ export default function FanHomePage() {
     } catch {
       // Non-blocking on Home; full error recovery lives on Food & Drinks Track tab
     }
-  }, [selectedVenue.id, activeOrderId, visitorActor]);
+  }, [isAuthenticated, accessToken, authUserId, venueId, activeOrderId]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {

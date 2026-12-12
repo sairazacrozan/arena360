@@ -5,6 +5,7 @@ from app.models.gateflow import (
     GateRedistributionAllocation,
     Ticket,
     TicketGateEligibility,
+    TicketValidationLog,
 )
 from app.models.seatserve import (
     Delivery,
@@ -15,17 +16,19 @@ from app.models.seatserve import (
     OrderItem,
     Vendor,
 )
-from app.models.shared import User, Venue
+from app.models.shared import RefreshSession, User, Venue
 from app.models.transportation import ParkingLocation, Shuttle, ShuttleReservation
 
 __all__ = [
     "Venue",
     "User",
+    "RefreshSession",
     "EntranceGate",
     "GateQueueSnapshot",
     "GateRedistributionAllocation",
     "Ticket",
     "TicketGateEligibility",
+    "TicketValidationLog",
     "CongestionAlert",
     "Vendor",
     "MenuItem",

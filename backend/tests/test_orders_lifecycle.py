@@ -6,7 +6,8 @@ from sqlalchemy import func, select
 
 from app.database import get_db
 from app.main import app
-from app.models import FoodOrder, MenuItem
+from app.models import FoodOrder, MenuItem, User
+from app.security import create_access_token
 
 IST = timezone(timedelta(hours=5, minutes=30))
 
@@ -28,16 +29,42 @@ def client_with_db(seeded_session_factory):
     app.dependency_overrides.clear()
 
 
+def _bearer_for_user(user_id: str, role: str, venue_id: str, vendor_id=None, runner_id=None):
+    token, _ = create_access_token(
+        User(
+            id=user_id,
+            venue_id=venue_id,
+            display_name=user_id,
+            role=role,
+            vendor_id=vendor_id,
+            runner_id=runner_id,
+        )
+    )
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _venue_from_id(prefix_id: str) -> str:
+    if "nl" in prefix_id or "wp" in prefix_id:
+        return "neela-lagoon"
+    if "ap" in prefix_id:
+        return "aravalli-park"
+    if "rs" in prefix_id:
+        return "bayview-resort"
+    if "ev" in prefix_id:
+        return "deccan-pavilion"
+    return "kaveri-arena"
+
+
 def _visitor_headers(user_id="usr-kva-1"):
-    return {"X-Demo-Role": "visitor", "X-Demo-Actor-Id": user_id}
+    return _bearer_for_user(user_id, "visitor", _venue_from_id(user_id))
 
 
 def _vendor_headers(vendor_id="v-st-1"):
-    return {"X-Demo-Role": "vendor", "X-Demo-Actor-Id": vendor_id}
+    return _bearer_for_user(f"usr-{vendor_id}", "vendor", _venue_from_id(vendor_id), vendor_id=vendor_id)
 
 
 def _runner_headers(runner_id="run-kva-1"):
-    return {"X-Demo-Role": "runner", "X-Demo-Actor-Id": runner_id}
+    return _bearer_for_user(f"usr-{runner_id}", "runner", _venue_from_id(runner_id), runner_id=runner_id)
 
 
 def _future_neela_ist_slot() -> str:
