@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   CalendarClock,
@@ -9,6 +10,7 @@ import {
   Minus,
   Plus,
   QrCode,
+  RefreshCw,
   RotateCcw,
   Search,
   ShoppingBag,
@@ -22,6 +24,7 @@ import PageHeader from '../components/PageHeader';
 import SmartImage from '../components/SmartImage';
 import VenueSelector from '../components/VenueSelector';
 import { useVenue } from '../hooks/useVenue';
+import { apiClient } from '../services/apiClient';
 import { formatCurrency } from '../utils/formatters';
 
 const ORDER_STEPS = [
@@ -31,16 +34,65 @@ const ORDER_STEPS = [
   { id: 4, title: 'Review & confirm' },
 ];
 
+function buildScheduledIstSlots(opensAtIst = '09:00', closesAtIst = '23:30') {
+  const [openH, openM] = opensAtIst.split(':').map(Number);
+  const [closeH, closeM] = closesAtIst.split(':').map(Number);
+  const openTotalMins = openH * 60 + openM;
+  const closeTotalMins = closeH * 60 + closeM;
+
+  // Compute current wall-clock in IST (UTC+05:30)
+  const nowUtcMs = Date.now();
+  const istOffsetMs = 330 * 60 * 1000;
+  const nowIst = new Date(nowUtcMs + istOffsetMs);
+  const currentDayMins = nowIst.getUTCHours() * 60 + nowIst.getUTCMinutes();
+
+  const slots = [];
+  for (let dayOffset = 0; dayOffset <= 1 && slots.length < 4; dayOffset += 1) {
+    const baseDate = new Date(nowIst.getTime() + dayOffset * 86400000);
+    const yyyy = baseDate.getUTCFullYear();
+    const mm = String(baseDate.getUTCMonth() + 1).padStart(2, '0');
+    const dd = String(baseDate.getUTCDate()).padStart(2, '0');
+    const dayLabel = dayOffset === 0 ? 'Today' : 'Tomorrow';
+
+    // Offer 45-minute intervals inside operating hours that are >= 20 mins ahead
+    for (let mins = openTotalMins + 30; mins <= closeTotalMins - 15; mins += 60) {
+      if (dayOffset === 0 && mins <= currentDayMins + 20) {
+        continue;
+      }
+      const hh = String(Math.floor(mins / 60)).padStart(2, '0');
+      const minStr = String(mins % 60).padStart(2, '0');
+      const isoIst = `${yyyy}-${mm}-${dd}T${hh}:${minStr}:00+05:30`;
+      slots.push({
+        id: isoIst,
+        iso: isoIst,
+        label: `${dayLabel} · ${hh}:${minStr} IST`,
+      });
+      if (slots.length >= 4) break;
+    }
+  }
+  return slots;
+}
+
+function generateIdempotencyKey() {
+  if (typeof crypto !== 'undefined' && crypto.randomUUID) {
+    return `idem-${crypto.randomUUID()}`;
+  }
+  return `idem-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export default function FoodDrinksPage() {
   const {
     selectedVenue,
     selectedLocation,
-    selectedSchedule,
-    setSelectedScheduleId,
     deliveryNote,
     setDeliveryNote,
+    activeOrderId,
+    setActiveOrderId,
+    activeCheckoutRef,
+    setActiveCheckoutRef,
     cart,
     cartEntries,
+    cartGroups,
     cartTotalCount,
     cartSubtotal,
     updateCartItem,
@@ -53,8 +105,132 @@ export default function FoodDrinksPage() {
   const [selectedVendorId, setSelectedVendorId] = useState('all');
   const [selectedCategory, setSelectedCategory] = useState('All');
   const [showQrScannerNotice, setShowQrScannerNotice] = useState(false);
+
+  // Step 3: Delivery timing
+  const scheduledSlots = useMemo(
+    () => buildScheduledIstSlots(selectedVenue.opensAtIst, selectedVenue.closesAtIst),
+    [selectedVenue.opensAtIst, selectedVenue.closesAtIst]
+  );
+  const [deliveryMode, setDeliveryMode] = useState('immediate');
+  const [selectedScheduledIso, setSelectedScheduledIso] = useState('');
+
+  // Step 4: Checkout & Idempotency
   const [reviewConfirmed, setReviewConfirmed] = useState(false);
-  const [previewSubmitAttempted, setPreviewSubmitAttempted] = useState(false);
+  const [idempotencyKey, setIdempotencyKey] = useState(() => generateIdempotencyKey());
+  const [submittingOrder, setSubmittingOrder] = useState(false);
+  const [checkoutError, setCheckoutError] = useState('');
+
+  // Order Tracking & History
+  const [orders, setOrders] = useState([]);
+  const [ordersLoading, setOrdersLoading] = useState(false);
+  const [ordersError, setOrdersError] = useState('');
+  const [cancellingOrderId, setCancellingOrderId] = useState(null);
+
+  const visitorActor = useMemo(
+    () => ({
+      role: 'visitor',
+      actorId: selectedVenue.visitor.id || 'usr-kva-1',
+    }),
+    [selectedVenue.visitor.id]
+  );
+
+  const activeScheduledIso =
+    scheduledSlots.some((s) => s.iso === selectedScheduledIso)
+      ? selectedScheduledIso
+      : scheduledSlots[0]?.iso || '';
+
+  const activeScheduledLabel =
+    deliveryMode === 'immediate'
+      ? 'Deliver as soon as possible (~12–16 min)'
+      : scheduledSlots.find((s) => s.iso === activeScheduledIso)?.label || 'Scheduled delivery';
+
+  const fetchOrders = useCallback(
+    async ({ silent = false } = {}) => {
+      if (!selectedVenue.visitor.id) return;
+      if (!silent) {
+        setOrdersLoading(true);
+      }
+      setOrdersError('');
+      try {
+        const list = await apiClient.listOrders(
+          { venueId: selectedVenue.id, userId: selectedVenue.visitor.id },
+          visitorActor
+        );
+        setOrders(list);
+      } catch (err) {
+        setOrdersError(err?.message || 'Could not load your orders.');
+      } finally {
+        if (!silent) {
+          setOrdersLoading(false);
+        }
+      }
+    },
+    [selectedVenue.id, selectedVenue.visitor.id, visitorActor]
+  );
+
+  useEffect(() => {
+    if (activeTab !== 'track') return undefined;
+    const timer = window.setTimeout(() => {
+      fetchOrders();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [activeTab, fetchOrders]);
+
+  const trackedCheckoutOrders = useMemo(() => {
+    if (orders.length === 0) return [];
+    if (activeCheckoutRef) {
+      const checkoutMatches = orders.filter(
+        (o) => o.checkout_reference === activeCheckoutRef
+      );
+      if (checkoutMatches.length > 0) return checkoutMatches;
+    }
+    if (activeOrderId) {
+      const match = orders.find((o) => o.id === activeOrderId);
+      if (match) {
+        if (match.checkout_reference) {
+          return orders.filter(
+            (o) => o.checkout_reference === match.checkout_reference
+          );
+        }
+        return [match];
+      }
+    }
+    const latest = orders[0];
+    if (latest.checkout_reference) {
+      return orders.filter(
+        (o) => o.checkout_reference === latest.checkout_reference
+      );
+    }
+    return [latest];
+  }, [orders, activeOrderId, activeCheckoutRef]);
+
+  const activeTrackedCheckoutRef =
+    trackedCheckoutOrders[0]?.checkout_reference || null;
+  const trackedCombinedTotal = trackedCheckoutOrders.reduce(
+    (sum, ord) => sum + Number(ord.total_inr || 0),
+    0
+  );
+  const trackedOrderIds = useMemo(
+    () => new Set(trackedCheckoutOrders.map((o) => o.id)),
+    [trackedCheckoutOrders]
+  );
+
+  const isTrackedOrderTerminal =
+    trackedCheckoutOrders.length === 0 ||
+    trackedCheckoutOrders.every(
+      (o) => o.status === 'delivered' || o.status === 'cancelled'
+    );
+
+  // Lightweight 10-second polling while an active order is visible
+  useEffect(() => {
+    if (activeTab !== 'track' || isTrackedOrderTerminal) {
+      return undefined;
+    }
+    const timer = window.setInterval(() => {
+      fetchOrders({ silent: true });
+    }, 10000);
+    return () => window.clearInterval(timer);
+  }, [activeTab, isTrackedOrderTerminal, fetchOrders]);
 
   const categories = [
     'All',
@@ -81,9 +257,67 @@ export default function FoodDrinksPage() {
     setSelectedCategory('All');
   };
 
-  const handleConfirmPreview = () => {
-    if (!reviewConfirmed || cartTotalCount === 0 || previewSubmitAttempted) return;
-    setPreviewSubmitAttempted(true);
+  const handlePlaceOrder = async () => {
+    if (!reviewConfirmed || cartEntries.length === 0 || submittingOrder) {
+      return;
+    }
+
+    setSubmittingOrder(true);
+    setCheckoutError('');
+
+    try {
+      const payload = {
+        venue_id: selectedVenue.id,
+        user_id: visitorActor.actorId,
+        delivery_location_id: selectedLocation.id,
+        delivery_mode: deliveryMode,
+        scheduled_at: deliveryMode === 'scheduled' ? activeScheduledIso : null,
+        customer_note: deliveryNote,
+        idempotency_key: idempotencyKey,
+        items: cartEntries.map((entry) => ({
+          menu_item_id: entry.id,
+          quantity: entry.qty,
+        })),
+      };
+
+      const checkout = await apiClient.createCheckout(
+        payload,
+        visitorActor,
+        idempotencyKey
+      );
+
+      clearVenueCart();
+      setReviewConfirmed(false);
+      setIdempotencyKey(generateIdempotencyKey());
+      setActiveCheckoutRef(checkout.checkout_reference);
+      setActiveOrderId(checkout.orders[0]?.id || null);
+      const createdIds = new Set(checkout.orders.map((o) => o.id));
+      setOrders((prev) => [
+        ...checkout.orders,
+        ...prev.filter((o) => !createdIds.has(o.id)),
+      ]);
+      setStep(1);
+      setActiveTab('track');
+    } catch (err) {
+      setCheckoutError(
+        err?.message || 'Unable to place your order right now. Please try again.'
+      );
+    } finally {
+      setSubmittingOrder(false);
+    }
+  };
+
+  const handleCancelOrder = async (orderId) => {
+    setCancellingOrderId(orderId);
+    setOrdersError('');
+    try {
+      const updated = await apiClient.cancelOrder(orderId, visitorActor);
+      setOrders((prev) => prev.map((o) => (o.id === updated.id ? updated : o)));
+    } catch (err) {
+      setOrdersError(err?.message || 'Could not cancel this order.');
+    } finally {
+      setCancellingOrderId(null);
+    }
   };
 
   return (
@@ -128,14 +362,141 @@ export default function FoodDrinksPage() {
       </div>
 
       {activeTab === 'track' ? (
-        <div className="space-y-4">
-          <OrderTrackingPreview order={selectedVenue.sampleOrderTracking} />
-          <div className="flex items-start gap-2.5 rounded-xl border border-[#E3E6E1] bg-white p-4 text-sm text-[#46534D]">
-            <Info className="mt-0.5 h-4 w-4 shrink-0 text-[#142D25]" strokeWidth={1.75} aria-hidden="true" />
-            <p>
-              Preview mode: This shows how order tracking works. Live kitchen updates aren&apos;t connected in this demo yet.
+        <div className="space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs text-[#46534D]">
+              {isTrackedOrderTerminal
+                ? 'Showing latest database order record.'
+                : 'Checking for kitchen and runner updates every 10 seconds.'}
             </p>
+            <button
+              type="button"
+              onClick={() => fetchOrders()}
+              disabled={ordersLoading}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#E3E6E1] bg-white px-3 py-1.5 text-xs font-semibold text-[#18221D] hover:bg-[#FAFAF7] cursor-pointer"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${ordersLoading ? 'animate-spin' : ''}`} strokeWidth={1.75} aria-hidden="true" />
+              Refresh status
+            </button>
           </div>
+
+          {ordersError ? (
+            <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E8C5BA] bg-[#FDF3F0] p-4 text-xs text-[#7A2A18]">
+              <span className="inline-flex items-center gap-2 font-medium">
+                <AlertTriangle className="h-4 w-4 shrink-0" strokeWidth={2} aria-hidden="true" />
+                {ordersError}
+              </span>
+              <button
+                type="button"
+                onClick={() => fetchOrders()}
+                className="min-h-[36px] rounded-md bg-[#7A2A18] px-3 py-1 font-semibold text-white cursor-pointer"
+              >
+                Try again
+              </button>
+            </div>
+          ) : null}
+
+          {ordersLoading && orders.length === 0 ? (
+            <div className="rounded-xl border border-[#E3E6E1] bg-white p-8 text-center text-sm text-[#46534D]">
+              Loading your orders...
+            </div>
+          ) : trackedCheckoutOrders.length > 0 ? (
+            <>
+              {trackedCheckoutOrders.length > 1 && activeTrackedCheckoutRef ? (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#C9DEC3] bg-[#F1FCE0] px-5 py-3.5 text-sm text-[#142D25]">
+                  <div>
+                    <p className="font-display font-bold">
+                      Checkout {activeTrackedCheckoutRef} · {trackedCheckoutOrders.length} kitchen orders
+                    </p>
+                    <p className="text-xs text-[#2B4E3C]">
+                      Each kitchen prepares and dispatches its items independently to {trackedCheckoutOrders[0].delivery_location_short}.
+                    </p>
+                  </div>
+                  <span className="font-display text-base font-bold">
+                    Combined Total: {formatCurrency(trackedCombinedTotal)}
+                  </span>
+                </div>
+              ) : null}
+
+              <div className="space-y-4">
+                {trackedCheckoutOrders.map((ord) => (
+                  <OrderTrackingPreview
+                    key={ord.id}
+                    order={ord}
+                    onCancelOrder={handleCancelOrder}
+                    isCancelling={cancellingOrderId === ord.id}
+                  />
+                ))}
+              </div>
+
+              {orders.length > 1 ? (
+                <section aria-label="Order history" className="rounded-xl border border-[#E3E6E1] bg-white p-5">
+                  <h2 className="font-display text-base font-bold text-[#18221D]">
+                    Order History at {selectedVenue.name}
+                  </h2>
+                  <div className="mt-3 space-y-2">
+                    {orders.map((ord) => {
+                      const isSelected = trackedOrderIds.has(ord.id);
+                      return (
+                        <button
+                          key={ord.id}
+                          type="button"
+                          onClick={() => {
+                            setActiveOrderId(ord.id);
+                            setActiveCheckoutRef(ord.checkout_reference || null);
+                          }}
+                          className={`flex min-h-[48px] w-full flex-wrap items-center justify-between gap-2 rounded-lg border px-4 py-2.5 text-left text-xs transition-colors cursor-pointer ${
+                            isSelected
+                              ? 'border-[#142D25] bg-[#F1FCE0]'
+                              : 'border-[#E3E6E1] bg-[#FAFAF7] hover:bg-[#F2F4F0]'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono font-bold text-[#142D25]">
+                              {ord.order_reference}
+                            </span>
+                            {ord.checkout_reference ? (
+                              <span className="rounded border border-[#D5DDD6] bg-white px-1.5 py-0.5 font-mono text-[11px] font-medium text-[#46534D]">
+                                {ord.checkout_reference}
+                              </span>
+                            ) : null}
+                            <span className="font-medium text-[#18221D]">
+                              {ord.vendor_name} · {ord.scheduled_for_label}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-3">
+                            <span className="font-semibold text-[#18221D]">
+                              {formatCurrency(ord.total_inr)}
+                            </span>
+                            <span className="rounded border border-[#E3E6E1] bg-white px-2 py-0.5 font-semibold text-[#142D25]">
+                              {ord.status_label}
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+              ) : null}
+            </>
+          ) : (
+            <div className="rounded-xl border border-dashed border-[#CBD2CC] bg-white p-8 text-center">
+              <UtensilsCrossed className="mx-auto h-7 w-7 text-[#46534D]" strokeWidth={1.5} aria-hidden="true" />
+              <h2 className="mt-2 font-display text-base font-bold text-[#18221D]">
+                No orders yet at {selectedVenue.name}
+              </h2>
+              <p className="mt-1 text-sm text-[#46534D]">
+                Pick a dish from the menu to place a demonstration order.
+              </p>
+              <button
+                type="button"
+                onClick={() => setActiveTab('order')}
+                className="mt-4 inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-[#142D25] px-4 py-2 text-xs font-semibold text-white cursor-pointer"
+              >
+                Browse menu
+              </button>
+            </div>
+          )}
         </div>
       ) : (
         <>
@@ -165,7 +526,7 @@ export default function FoodDrinksPage() {
                             ? 'bg-[#B9F34D] text-[#142D25]'
                             : isComplete
                               ? 'bg-[#142D25] text-[#B9F34D]'
-                              : 'bg-white text-[#18221D] border border-[#D8DED9]'
+                              : 'border border-[#D8DED9] bg-white text-[#18221D]'
                         }`}
                       >
                         {isComplete ? <Check className="h-3.5 w-3.5" strokeWidth={2.5} aria-hidden="true" /> : s.id}
@@ -179,12 +540,21 @@ export default function FoodDrinksPage() {
           </nav>
 
           <div className="grid gap-6 lg:grid-cols-12">
-            {/* Main Step Content */}
             <div className="space-y-5 lg:col-span-8">
               {step === 1 ? (
                 <section aria-label="Step 1: Choose food" className="space-y-4">
-                  {/* Search & Filters */}
                   <div className="space-y-3 rounded-xl border border-[#E3E6E1] bg-white p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#46534D]">
+                      <span>
+                        Mix dishes across any kitchens — we&apos;ll coordinate each kitchen automatically at checkout.
+                      </span>
+                      {cartGroups.length > 0 ? (
+                        <span className="rounded-full bg-[#F1FCE0] px-2.5 py-0.5 font-semibold text-[#142D25]">
+                          {cartGroups.length} {cartGroups.length === 1 ? 'kitchen' : 'kitchens'} · {cartTotalCount} {cartTotalCount === 1 ? 'item' : 'items'}
+                        </span>
+                      ) : null}
+                    </div>
+
                     <div className="relative">
                       <label htmlFor="menu-search" className="sr-only">
                         Search dishes or kitchens
@@ -260,7 +630,6 @@ export default function FoodDrinksPage() {
                     </div>
                   </div>
 
-                  {/* Empty state with clear recovery */}
                   {visibleItems.length === 0 ? (
                     <div className="rounded-xl border border-dashed border-[#CBD2CC] bg-white p-8 text-center">
                       <UtensilsCrossed className="mx-auto h-7 w-7 text-[#46534D]" strokeWidth={1.5} aria-hidden="true" />
@@ -389,7 +758,7 @@ export default function FoodDrinksPage() {
                   <div className="rounded-xl border border-[#E3E6E1] bg-[#FAFAF7] p-4">
                     <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                       <div className="flex items-start gap-3">
-                        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-white text-[#142D25] border border-[#E3E6E1]">
+                        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[#E3E6E1] bg-white text-[#142D25]">
                           <QrCode className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
                         </div>
                         <div>
@@ -413,18 +782,19 @@ export default function FoodDrinksPage() {
 
                     {showQrScannerNotice ? (
                       <p className="mt-3 rounded-lg border border-[#E6D5A7] bg-[#FDF9EC] p-3 text-xs text-[#5C4612]">
-                        QR camera scanning is turned off in this preview. Please choose your delivery spot manually above.
+                        QR camera scanning will be enabled in a future update. Please select your delivery spot manually above.
                       </p>
                     ) : null}
                   </div>
 
                   <div>
                     <label htmlFor="delivery-note" className="block text-xs font-semibold text-[#18221D]">
-                      Optional landmark or delivery note
+                      Optional delivery instructions
                     </label>
                     <input
                       id="delivery-note"
                       type="text"
+                      maxLength={255}
                       value={deliveryNote}
                       onChange={(e) => setDeliveryNote(e.target.value)}
                       placeholder="Example: Wearing a blue cap, near the aisle stairs"
@@ -460,50 +830,101 @@ export default function FoodDrinksPage() {
                       When would you like your food?
                     </h2>
                     <p className="mt-1 text-sm text-[#46534D]">
-                      Get it right away or schedule a break time so you don&apos;t miss anything.
+                      Operating hours at {selectedVenue.name}: {selectedVenue.opensAtIst}–{selectedVenue.closesAtIst} IST
                     </p>
                   </div>
 
-                  <div className="space-y-3" role="radiogroup" aria-label="Delivery timing options">
-                    {selectedVenue.scheduleWindows.map((win) => {
-                      const isActive = win.id === selectedSchedule.id;
-                      return (
-                        <button
-                          key={win.id}
-                          type="button"
-                          role="radio"
-                          aria-checked={isActive}
-                          onClick={() => setSelectedScheduleId(win.id)}
-                          className={`flex min-h-[56px] w-full items-center justify-between rounded-xl border p-4 text-left transition-colors cursor-pointer ${
-                            isActive
-                              ? 'border-[#142D25] bg-[#F1FCE0] text-[#142D25]'
-                              : 'border-[#E3E6E1] bg-[#FAFAF7] text-[#18221D] hover:bg-[#F2F4F0]'
-                          }`}
-                        >
-                          <span className="flex items-center gap-3">
-                            <CalendarClock className="h-5 w-5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
-                            <span>
-                              <span className="block text-sm font-bold">{win.label}</span>
-                              <span className="block text-xs text-[#46534D]">
-                                {win.type === 'immediate'
-                                  ? 'Prepared as soon as you order'
-                                  : 'Timed to arrive right at your chosen break'}
-                              </span>
-                            </span>
+                  <div className="space-y-3" role="radiogroup" aria-label="Delivery mode">
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={deliveryMode === 'immediate'}
+                      onClick={() => setDeliveryMode('immediate')}
+                      className={`flex min-h-[56px] w-full items-center justify-between rounded-xl border p-4 text-left transition-colors cursor-pointer ${
+                        deliveryMode === 'immediate'
+                          ? 'border-[#142D25] bg-[#F1FCE0] text-[#142D25]'
+                          : 'border-[#E3E6E1] bg-[#FAFAF7] text-[#18221D] hover:bg-[#F2F4F0]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-3">
+                        <Timer className="h-5 w-5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                        <span>
+                          <span className="block text-sm font-bold">Deliver as soon as possible</span>
+                          <span className="block text-xs text-[#46534D]">
+                            Prepared immediately (~12–16 minutes)
                           </span>
-                          <span
-                            className={`flex h-6 w-6 items-center justify-center rounded-full border ${
-                              isActive
-                                ? 'border-[#142D25] bg-[#142D25] text-[#B9F34D]'
-                                : 'border-[#CBD2CC] bg-white'
-                            }`}
-                          >
-                            {isActive ? <Check className="h-3.5 w-3.5" strokeWidth={2.5} aria-hidden="true" /> : null}
+                        </span>
+                      </span>
+                      <span
+                        className={`flex h-6 w-6 items-center justify-center rounded-full border ${
+                          deliveryMode === 'immediate'
+                            ? 'border-[#142D25] bg-[#142D25] text-[#B9F34D]'
+                            : 'border-[#CBD2CC] bg-white'
+                        }`}
+                      >
+                        {deliveryMode === 'immediate' ? <Check className="h-3.5 w-3.5" strokeWidth={2.5} aria-hidden="true" /> : null}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={deliveryMode === 'scheduled'}
+                      onClick={() => setDeliveryMode('scheduled')}
+                      className={`flex min-h-[56px] w-full items-center justify-between rounded-xl border p-4 text-left transition-colors cursor-pointer ${
+                        deliveryMode === 'scheduled'
+                          ? 'border-[#142D25] bg-[#F1FCE0] text-[#142D25]'
+                          : 'border-[#E3E6E1] bg-[#FAFAF7] text-[#18221D] hover:bg-[#F2F4F0]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-3">
+                        <CalendarClock className="h-5 w-5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                        <span>
+                          <span className="block text-sm font-bold">Schedule for later (IST)</span>
+                          <span className="block text-xs text-[#46534D]">
+                            Choose an upcoming break time within venue hours
                           </span>
-                        </button>
-                      );
-                    })}
+                        </span>
+                      </span>
+                      <span
+                        className={`flex h-6 w-6 items-center justify-center rounded-full border ${
+                          deliveryMode === 'scheduled'
+                            ? 'border-[#142D25] bg-[#142D25] text-[#B9F34D]'
+                            : 'border-[#CBD2CC] bg-white'
+                        }`}
+                      >
+                        {deliveryMode === 'scheduled' ? <Check className="h-3.5 w-3.5" strokeWidth={2.5} aria-hidden="true" /> : null}
+                      </span>
+                    </button>
                   </div>
+
+                  {deliveryMode === 'scheduled' ? (
+                    <div className="space-y-2 rounded-xl border border-[#E3E6E1] bg-[#FAFAF7] p-4">
+                      <p className="text-xs font-semibold text-[#18221D]">
+                        Select a scheduled IST time slot
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        {scheduledSlots.map((slot) => {
+                          const active = slot.iso === activeScheduledIso;
+                          return (
+                            <button
+                              key={slot.id}
+                              type="button"
+                              onClick={() => setSelectedScheduledIso(slot.iso)}
+                              aria-pressed={active}
+                              className={`min-h-[44px] rounded-lg border px-3.5 py-2 text-xs font-semibold cursor-pointer ${
+                                active
+                                  ? 'border-[#142D25] bg-[#142D25] text-white'
+                                  : 'border-[#E3E6E1] bg-white text-[#18221D] hover:bg-[#F2F4F0]'
+                              }`}
+                            >
+                              {slot.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ) : null}
 
                   <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#E3E6E1] pt-4">
                     <button
@@ -533,7 +954,7 @@ export default function FoodDrinksPage() {
                       Review your order
                     </h2>
                     <p className="mt-1 text-sm text-[#46534D]">
-                      Please check your items, delivery spot, and total price before confirming.
+                      Final prices are verified on the server from current menu rates.
                     </p>
                   </div>
 
@@ -555,26 +976,60 @@ export default function FoodDrinksPage() {
                     </div>
                   ) : (
                     <>
-                      <ul className="divide-y divide-[#E3E6E1] rounded-xl border border-[#E3E6E1] bg-[#FAFAF7] px-4">
-                        {cartEntries.map((entry) => (
-                          <li
-                            key={entry.id}
-                            className="flex items-center justify-between py-3 text-sm"
+                      <div className="space-y-3">
+                        {cartGroups.map((group) => (
+                          <div
+                            key={group.vendorId}
+                            className="rounded-xl border border-[#E3E6E1] bg-[#FAFAF7] px-4 py-3"
                           >
-                            <div>
-                              <p className="font-semibold text-[#18221D]">
-                                {entry.qty} × {entry.name}
-                              </p>
-                              <p className="text-xs text-[#46534D]">{entry.vendorName}</p>
+                            <div className="flex items-center justify-between border-b border-[#E3E6E1] pb-2 text-xs">
+                              <div>
+                                <span className="font-display text-sm font-bold text-[#142D25]">
+                                  {group.vendorName}
+                                </span>
+                                {group.vendorArea ? (
+                                  <span className="ml-2 text-[#526059]">
+                                    · {group.vendorArea}
+                                  </span>
+                                ) : null}
+                              </div>
+                              <span className="font-semibold text-[#18221D]">
+                                {formatCurrency(group.subtotal)}
+                              </span>
                             </div>
-                            <span className="font-semibold text-[#18221D]">
-                              {formatCurrency(entry.price * entry.qty)}
-                            </span>
-                          </li>
+                            <ul className="divide-y divide-[#E3E6E1]">
+                              {group.items.map((entry) => (
+                                <li
+                                  key={entry.id}
+                                  className="flex items-center justify-between py-2.5 text-sm"
+                                >
+                                  <div>
+                                    <p className="font-semibold text-[#18221D]">
+                                      {entry.qty} × {entry.name}
+                                    </p>
+                                    <p className="text-xs text-[#46534D]">
+                                      {formatCurrency(entry.price)} each
+                                    </p>
+                                  </div>
+                                  <span className="font-semibold text-[#18221D]">
+                                    {formatCurrency(entry.price * entry.qty)}
+                                  </span>
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
                         ))}
-                      </ul>
+                      </div>
 
                       <div className="space-y-2 rounded-xl border border-[#E3E6E1] bg-white p-4 text-sm">
+                        <div className="flex justify-between text-[#46534D]">
+                          <span>Kitchens</span>
+                          <span className="font-semibold text-[#18221D]">
+                            {cartGroups.length}{' '}
+                            {cartGroups.length === 1 ? 'kitchen' : 'kitchens'} (
+                            {cartGroups.map((g) => g.vendorName).join(', ')})
+                          </span>
+                        </div>
                         <div className="flex justify-between text-[#46534D]">
                           <span>Delivery spot</span>
                           <span className="font-semibold text-[#18221D]">
@@ -583,14 +1038,14 @@ export default function FoodDrinksPage() {
                         </div>
                         {deliveryNote ? (
                           <div className="flex justify-between text-[#46534D]">
-                            <span>Your note</span>
+                            <span>Instructions</span>
                             <span className="font-medium text-[#18221D]">{deliveryNote}</span>
                           </div>
                         ) : null}
                         <div className="flex justify-between text-[#46534D]">
                           <span>Delivery time</span>
                           <span className="font-semibold text-[#18221D]">
-                            {selectedSchedule.label}
+                            {activeScheduledLabel}
                           </span>
                         </div>
                         <div className="flex justify-between text-[#46534D]">
@@ -603,28 +1058,31 @@ export default function FoodDrinksPage() {
                         </div>
                       </div>
 
+                      <div className="flex items-start gap-2.5 rounded-xl border border-[#E3E6E1] bg-[#FAFAF7] p-3.5 text-xs text-[#46534D]">
+                        <Info className="mt-0.5 h-4 w-4 shrink-0 text-[#142D25]" strokeWidth={1.75} aria-hidden="true" />
+                        <p>
+                          <strong>Demonstration checkout:</strong>{' '}
+                          {cartGroups.length > 1
+                            ? 'ARENA360 creates separate kitchen orders under one shared checkout reference so each kitchen prepares only its own dishes and runners can deliver independently. '
+                            : 'Orders are saved in the database so you can test tracking, kitchen prep, and runner delivery. '}
+                          No real payment or card information is collected.
+                        </p>
+                      </div>
+
                       <label className="flex min-h-[44px] items-center gap-3 rounded-lg border border-[#E3E6E1] bg-[#FAFAF7] p-3 text-sm text-[#18221D] cursor-pointer">
                         <input
                           type="checkbox"
                           checked={reviewConfirmed}
-                          onChange={(e) => {
-                            setReviewConfirmed(e.target.checked);
-                            setPreviewSubmitAttempted(false);
-                          }}
+                          onChange={(e) => setReviewConfirmed(e.target.checked)}
                           className="h-5 w-5 accent-[#142D25]"
                         />
                         <span>I confirm my delivery spot and total price ({formatCurrency(cartSubtotal)}).</span>
                       </label>
 
-                      {previewSubmitAttempted ? (
-                        <div
-                          role="status"
-                          className="flex items-start gap-2.5 rounded-xl border border-[#E6D5A7] bg-[#FDF9EC] p-3.5 text-xs text-[#5C4612]"
-                        >
-                          <Info className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
-                          <p>
-                            <strong>Preview mode:</strong> Live payments and kitchen ordering are not connected yet, so no order was placed. Your tray selections remain saved for this demo.
-                          </p>
+                      {checkoutError ? (
+                        <div role="alert" className="flex items-start gap-2 rounded-xl border border-[#E8C5BA] bg-[#FDF3F0] p-3.5 text-xs text-[#7A2A18]">
+                          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={2} aria-hidden="true" />
+                          <span>{checkoutError}</span>
                         </div>
                       ) : null}
                     </>
@@ -634,6 +1092,7 @@ export default function FoodDrinksPage() {
                     <button
                       type="button"
                       onClick={() => setStep(3)}
+                      disabled={submittingOrder}
                       className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-[#E3E6E1] bg-white px-4 py-2 text-sm font-semibold text-[#18221D] hover:bg-[#FAFAF7] cursor-pointer"
                     >
                       <ArrowLeft className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
@@ -642,17 +1101,17 @@ export default function FoodDrinksPage() {
 
                     <button
                       type="button"
-                      disabled={!reviewConfirmed || cartEntries.length === 0 || previewSubmitAttempted}
-                      onClick={handleConfirmPreview}
+                      disabled={!reviewConfirmed || cartEntries.length === 0 || submittingOrder}
+                      onClick={handlePlaceOrder}
                       className={`inline-flex min-h-[48px] items-center gap-2 rounded-lg px-5 py-2.5 text-sm font-bold ${
-                        !reviewConfirmed || cartEntries.length === 0 || previewSubmitAttempted
+                        !reviewConfirmed || cartEntries.length === 0 || submittingOrder
                           ? 'border border-[#D8DED9] bg-[#F2F4F0] text-[#5B6862] cursor-not-allowed'
                           : 'bg-[#142D25] text-white hover:bg-[#1C3D32] cursor-pointer'
                       }`}
                     >
-                      {previewSubmitAttempted
-                        ? 'Preview checked (No order sent)'
-                        : `Confirm Order (${formatCurrency(cartSubtotal)})`}
+                      {submittingOrder
+                        ? 'Placing order...'
+                        : `Place Demo Order (${formatCurrency(cartSubtotal)})`}
                     </button>
                   </div>
                 </section>
@@ -676,28 +1135,65 @@ export default function FoodDrinksPage() {
 
                 {cartEntries.length === 0 ? (
                   <p className="rounded-lg border border-dashed border-[#D8DED9] bg-[#FAFAF7] p-4 text-center text-xs text-[#46534D]">
-                    No items added yet. Pick dishes in Step 1 to see your total.
+                    No items added yet. Pick dishes from any kitchen in Step 1.
                   </p>
                 ) : (
                   <>
-                    <ul className="divide-y divide-[#E3E6E1] text-sm">
-                      {cartEntries.map((entry) => (
-                        <li
-                          key={entry.id}
-                          className="flex items-center justify-between py-2.5"
+                    <div className="space-y-3">
+                      {cartGroups.map((group) => (
+                        <div
+                          key={group.vendorId}
+                          className="rounded-lg border border-[#E3E6E1] bg-[#FAFAF7] p-3"
                         >
-                          <div className="pr-2">
-                            <p className="font-medium text-[#18221D]">
-                              {entry.qty} × {entry.name}
-                            </p>
-                            <p className="text-xs text-[#46534D]">{entry.vendorName}</p>
+                          <div className="flex items-center justify-between border-b border-[#E3E6E1] pb-1.5 text-xs">
+                            <span className="font-bold text-[#142D25]">
+                              {group.vendorName}
+                            </span>
+                            <span className="font-semibold text-[#18221D]">
+                              {formatCurrency(group.subtotal)}
+                            </span>
                           </div>
-                          <span className="font-semibold text-[#18221D]">
-                            {formatCurrency(entry.price * entry.qty)}
-                          </span>
-                        </li>
+                          <ul className="divide-y divide-[#E3E6E1] text-sm">
+                            {group.items.map((entry) => (
+                              <li
+                                key={entry.id}
+                                className="flex items-center justify-between gap-2 py-2"
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <p className="truncate font-medium text-[#18221D]">
+                                    {entry.name}
+                                  </p>
+                                  <div className="mt-1 flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      aria-label={`Remove one ${entry.name} from tray`}
+                                      onClick={() => updateCartItem(entry.id, -1)}
+                                      className="flex h-10 w-10 items-center justify-center rounded border border-[#D8DED9] bg-white text-[#18221D] cursor-pointer"
+                                    >
+                                      <Minus className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+                                    </button>
+                                    <span className="min-w-[1.5rem] text-center text-xs font-bold">
+                                      {entry.qty}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      aria-label={`Add one ${entry.name} in tray`}
+                                      onClick={() => updateCartItem(entry.id, 1)}
+                                      className="flex h-10 w-10 items-center justify-center rounded bg-[#142D25] text-white cursor-pointer"
+                                    >
+                                      <Plus className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+                                    </button>
+                                  </div>
+                                </div>
+                                <span className="shrink-0 font-semibold text-[#18221D]">
+                                  {formatCurrency(entry.price * entry.qty)}
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
                       ))}
-                    </ul>
+                    </div>
 
                     <button
                       type="button"
@@ -722,7 +1218,7 @@ export default function FoodDrinksPage() {
                   <div className="flex items-center justify-between gap-2 text-[#46534D]">
                     <span>Timing</span>
                     <span className="font-semibold text-[#18221D]">
-                      {selectedSchedule.label}
+                      {deliveryMode === 'immediate' ? 'Immediate' : activeScheduledLabel}
                     </span>
                   </div>
                   <div className="flex items-center justify-between pt-1 text-base font-bold text-[#18221D]">

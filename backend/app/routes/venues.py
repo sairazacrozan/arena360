@@ -6,6 +6,7 @@ from app.schemas.arena import (
     VenueDeliveryLocationsResponse,
     VenueDetailSchema,
     VenueGatesResponse,
+    VenueRunnersResponse,
     VenueSummarySchema,
     VenueVendorsResponse,
 )
@@ -49,6 +50,14 @@ def get_venue_delivery_locations(
     db: Session = Depends(get_db),
 ) -> VenueDeliveryLocationsResponse:
     return venue_service.list_venue_delivery_locations(db, venue_id)
+
+
+@router.get("/venues/{venue_id}/runners", response_model=VenueRunnersResponse)
+def get_venue_runners(
+    venue_id: str = Path(..., min_length=2, max_length=64, pattern=r"^[a-z0-9-]+$"),
+    db: Session = Depends(get_db),
+) -> VenueRunnersResponse:
+    return venue_service.list_venue_runners(db, venue_id)
 
 
 @router.get("/vendors/{vendor_id}/menu", response_model=VendorMenuResponse)

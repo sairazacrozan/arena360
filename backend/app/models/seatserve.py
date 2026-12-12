@@ -119,13 +119,24 @@ class FoodOrder(Base):
             name="ck_order_delivery_mode",
         ),
         CheckConstraint(
-            "status IN ('preparing', 'ready', 'on_the_way', 'delivered', 'cancelled')",
+            "status IN ('pending', 'accepted', 'preparing', 'ready', 'on_the_way', 'delivered', 'cancelled')",
             name="ck_order_status",
         ),
         CheckConstraint("total_inr >= 0", name="ck_order_total_nonneg"),
+        UniqueConstraint("user_id", "idempotency_key", name="uq_orders_user_idempotency"),
+        UniqueConstraint(
+            "user_id",
+            "vendor_id",
+            "checkout_idempotency_key",
+            name="uq_orders_user_vendor_checkout_idem",
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    order_reference: Mapped[str] = mapped_column(String(32), unique=True, nullable=False, index=True)
+    checkout_reference: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    idempotency_key: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    checkout_idempotency_key: Mapped[str | None] = mapped_column(String(80), nullable=True, index=True)
     venue_id: Mapped[str] = mapped_column(ForeignKey("venues.id", ondelete="CASCADE"), nullable=False, index=True)
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True)
     vendor_id: Mapped[str] = mapped_column(String(64), nullable=False)
@@ -133,10 +144,16 @@ class FoodOrder(Base):
     delivery_mode: Mapped[str] = mapped_column(String(24), nullable=False, default="immediate")
     scheduled_for_label: Mapped[str] = mapped_column(String(64), nullable=False, default="Now")
     scheduled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    status: Mapped[str] = mapped_column(String(32), nullable=False, default="preparing")
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending")
     total_inr: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False, default=Decimal("0.00"))
     customer_note: Mapped[str] = mapped_column(String(255), nullable=False, default="")
     is_demo: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    preparing_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    ready_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    out_for_delivery_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now)
 

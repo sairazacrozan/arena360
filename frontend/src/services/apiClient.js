@@ -4,7 +4,7 @@
  */
 
 const DEFAULT_BASE_URL = 'http://127.0.0.1:8000';
-const REQUEST_TIMEOUT_MS = 8000;
+const REQUEST_TIMEOUT_MS = 10000;
 
 export class ApiClientError extends Error {
   constructor(message, status = 0) {
@@ -19,14 +19,28 @@ export function getApiBaseUrl() {
   return (configured || DEFAULT_BASE_URL).replace(/\/+$/, '');
 }
 
-async function requestJson(path) {
+async function requestJson(path, options = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
+  const headers = {
+    Accept: 'application/json',
+    ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+    ...(options.actor
+      ? {
+          'X-Demo-Role': options.actor.role,
+          'X-Demo-Actor-Id': options.actor.actorId,
+        }
+      : {}),
+    ...(options.idempotencyKey ? { 'Idempotency-Key': options.idempotencyKey } : {}),
+    ...(options.headers || {}),
+  };
+
   try {
     const response = await fetch(`${getApiBaseUrl()}${path}`, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
+      method: options.method || 'GET',
+      headers,
+      body: options.body ? JSON.stringify(options.body) : undefined,
       signal: controller.signal,
     });
 
@@ -34,7 +48,11 @@ async function requestJson(path) {
       let detail = `Request failed with status ${response.status}.`;
       try {
         const errBody = await response.json();
-        if (errBody?.detail) detail = String(errBody.detail);
+        if (errBody?.detail) {
+          detail = Array.isArray(errBody.detail)
+            ? errBody.detail.map((d) => d.msg || String(d)).join(', ')
+            : String(errBody.detail);
+        }
       } catch {
         // Keep status message
       }
@@ -76,7 +94,73 @@ export const apiClient = {
   getVenueDeliveryLocations(venueId) {
     return requestJson(`/api/venues/${encodeURIComponent(venueId)}/delivery-locations`);
   },
+  getVenueRunners(venueId) {
+    return requestJson(`/api/venues/${encodeURIComponent(venueId)}/runners`);
+  },
   getVendorMenu(vendorId) {
     return requestJson(`/api/vendors/${encodeURIComponent(vendorId)}/menu`);
+  },
+  createCheckout(payload, actor, idempotencyKey) {
+    return requestJson('/api/checkouts', {
+      method: 'POST',
+      body: payload,
+      actor,
+      idempotencyKey,
+    });
+  },
+  createOrder(payload, actor, idempotencyKey) {
+    return requestJson('/api/orders', {
+      method: 'POST',
+      body: payload,
+      actor,
+      idempotencyKey,
+    });
+  },
+  listOrders({ venueId, userId } = {}, actor) {
+    const params = new URLSearchParams();
+    if (venueId) params.set('venue_id', venueId);
+    if (userId) params.set('user_id', userId);
+    const qs = params.toString();
+    return requestJson(`/api/orders${qs ? `?${qs}` : ''}`, { actor });
+  },
+  getOrder(orderId, actor) {
+    return requestJson(`/api/orders/${encodeURIComponent(orderId)}`, { actor });
+  },
+  cancelOrder(orderId, actor) {
+    return requestJson(`/api/orders/${encodeURIComponent(orderId)}/cancel`, {
+      method: 'POST',
+      actor,
+    });
+  },
+  listVendorOrders(vendorId, statusFilter, actor) {
+    const qs = statusFilter && statusFilter !== 'all' ? `?status=${encodeURIComponent(statusFilter)}` : '';
+    return requestJson(`/api/vendors/${encodeURIComponent(vendorId)}/orders${qs}`, { actor });
+  },
+  updateVendorOrderStatus(vendorId, orderId, status, actor) {
+    return requestJson(
+      `/api/vendors/${encodeURIComponent(vendorId)}/orders/${encodeURIComponent(orderId)}/status`,
+      {
+        method: 'PATCH',
+        body: { status },
+        actor,
+      }
+    );
+  },
+  assignRunner(orderId, runnerId, actor) {
+    return requestJson(`/api/orders/${encodeURIComponent(orderId)}/assign-runner`, {
+      method: 'POST',
+      body: { runner_id: runnerId },
+      actor,
+    });
+  },
+  listRunnerDeliveries(runnerId, actor) {
+    return requestJson(`/api/runners/${encodeURIComponent(runnerId)}/deliveries`, { actor });
+  },
+  updateDeliveryStatus(deliveryId, status, actor) {
+    return requestJson(`/api/deliveries/${encodeURIComponent(deliveryId)}/status`, {
+      method: 'PATCH',
+      body: { status },
+      actor,
+    });
   },
 };

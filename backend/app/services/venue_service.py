@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 from app.models import (
     CongestionAlert,
     DeliveryLocation,
+    DeliveryRunner,
     EntranceGate,
     MenuItem,
     ParkingLocation,
@@ -17,6 +18,7 @@ from app.models import (
 from app.schemas.arena import (
     CongestionAlertSchema,
     DeliveryLocationSchema,
+    DeliveryRunnerSchema,
     EntranceGateSchema,
     MenuItemSchema,
     ParkingLocationSchema,
@@ -27,6 +29,7 @@ from app.schemas.arena import (
     VenueDeliveryLocationsResponse,
     VenueDetailSchema,
     VenueGatesResponse,
+    VenueRunnersResponse,
     VenueSummarySchema,
     VenueVendorsResponse,
 )
@@ -139,9 +142,17 @@ def get_venue_detail(db: Session, venue_id: str) -> VenueDetailSchema:
             .order_by(CongestionAlert.id.asc())
         )
     )
+    runners = list(
+        db.scalars(
+            select(DeliveryRunner)
+            .where(DeliveryRunner.venue_id == venue_id)
+            .order_by(DeliveryRunner.id.asc())
+        )
+    )
 
     return VenueDetailSchema(
         **VenueSummarySchema.model_validate(venue).model_dump(),
+        visitor_id=visitor.id if visitor else "",
         visitor_name=visitor.display_name if visitor else "Guest",
         visitor_tier=visitor.membership_tier if visitor else "Day Pass",
         gates=gates,
@@ -151,6 +162,7 @@ def get_venue_detail(db: Session, venue_id: str) -> VenueDetailSchema:
         shuttles=[ShuttleSchema.model_validate(s) for s in shuttles],
         parking_locations=[ParkingLocationSchema.model_validate(p) for p in parking],
         alerts=[CongestionAlertSchema.model_validate(a) for a in alerts],
+        runners=[DeliveryRunnerSchema.model_validate(r) for r in runners],
     )
 
 
@@ -192,6 +204,21 @@ def list_venue_delivery_locations(db: Session, venue_id: str) -> VenueDeliveryLo
     return VenueDeliveryLocationsResponse(
         venue_id=venue_id,
         delivery_locations=[DeliveryLocationSchema.model_validate(loc) for loc in locations],
+    )
+
+
+def list_venue_runners(db: Session, venue_id: str) -> VenueRunnersResponse:
+    _get_venue_or_404(db, venue_id)
+    runners = list(
+        db.scalars(
+            select(DeliveryRunner)
+            .where(DeliveryRunner.venue_id == venue_id)
+            .order_by(DeliveryRunner.id.asc())
+        )
+    )
+    return VenueRunnersResponse(
+        venue_id=venue_id,
+        runners=[DeliveryRunnerSchema.model_validate(r) for r in runners],
     )
 
 

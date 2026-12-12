@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { VENUES } from '../data/venuesConfig';
 import { VenueContext } from '../hooks/venueContext';
 import { apiClient } from '../services/apiClient';
 import { mergeBackendVenue } from '../services/venueAdapter';
 
-const STORAGE_KEY = 'arena360_visitor_state_v1';
+const STORAGE_KEY = 'arena360_visitor_state_v2';
 
 function readStoredState() {
   try {
@@ -50,6 +50,12 @@ export function VenueProvider({ children, initialVenuesForTest = null }) {
   const [cartByVenue, setCartByVenue] = useState(() => stored?.cartByVenue || {});
   const [deliveryNoteByVenue, setDeliveryNoteByVenue] = useState(
     () => stored?.deliveryNoteByVenue || {}
+  );
+  const [activeOrderIdByVenue, setActiveOrderIdByVenue] = useState(
+    () => stored?.activeOrderIdByVenue || {}
+  );
+  const [activeCheckoutRefByVenue, setActiveCheckoutRefByVenue] = useState(
+    () => stored?.activeCheckoutRefByVenue || {}
   );
 
   const retryLoad = useCallback(() => {
@@ -141,6 +147,8 @@ export function VenueProvider({ children, initialVenuesForTest = null }) {
           scheduleByVenue,
           cartByVenue,
           deliveryNoteByVenue,
+          activeOrderIdByVenue,
+          activeCheckoutRefByVenue,
         })
       );
     } catch {
@@ -152,6 +160,8 @@ export function VenueProvider({ children, initialVenuesForTest = null }) {
     scheduleByVenue,
     cartByVenue,
     deliveryNoteByVenue,
+    activeOrderIdByVenue,
+    activeCheckoutRefByVenue,
   ]);
 
   const fallbackEmptyVenue = activeVenue || VENUES[0];
@@ -164,14 +174,19 @@ export function VenueProvider({ children, initialVenuesForTest = null }) {
     ) || fallbackEmptyVenue.deliveryLocations[0];
 
   const selectedScheduleId =
-    scheduleByVenue[selectedVenueId] || fallbackEmptyVenue.scheduleWindows[0]?.id;
+    scheduleByVenue[selectedVenueId] || 'immediate';
   const selectedSchedule =
     fallbackEmptyVenue.scheduleWindows.find(
       (w) => w.id === selectedScheduleId
     ) || fallbackEmptyVenue.scheduleWindows[0];
 
-  const cart = cartByVenue[selectedVenueId] || {};
+  const cart = useMemo(
+    () => cartByVenue[selectedVenueId] || {},
+    [cartByVenue, selectedVenueId]
+  );
   const deliveryNote = deliveryNoteByVenue[selectedVenueId] || '';
+  const activeOrderId = activeOrderIdByVenue[selectedVenueId] || null;
+  const activeCheckoutRef = activeCheckoutRefByVenue[selectedVenueId] || null;
 
   const setSelectedLocationId = (locationId) => {
     setLocationByVenue((prev) => ({ ...prev, [selectedVenueId]: locationId }));
@@ -185,32 +200,76 @@ export function VenueProvider({ children, initialVenuesForTest = null }) {
     setDeliveryNoteByVenue((prev) => ({ ...prev, [selectedVenueId]: note }));
   };
 
-  const updateCartItem = (itemId, delta) => {
-    setCartByVenue((prev) => {
-      const currentVenueCart = prev[selectedVenueId] || {};
-      const nextCount = Math.max(0, (currentVenueCart[itemId] || 0) + delta);
-      const updatedVenueCart = { ...currentVenueCart };
-      if (nextCount === 0) {
-        delete updatedVenueCart[itemId];
-      } else {
-        updatedVenueCart[itemId] = nextCount;
+  const setActiveOrderId = (orderId) => {
+    setActiveOrderIdByVenue((prev) => ({ ...prev, [selectedVenueId]: orderId }));
+  };
+
+  const setActiveCheckoutRef = (checkoutRef) => {
+    setActiveCheckoutRefByVenue((prev) => ({
+      ...prev,
+      [selectedVenueId]: checkoutRef,
+    }));
+  };
+
+  const cartEntries = useMemo(() => {
+    if (!activeVenue) return [];
+    return Object.entries(cart)
+      .map(([id, qty]) => {
+        const product = activeVenue.menuItems.find((item) => item.id === id);
+        return product ? { ...product, qty } : null;
+      })
+      .filter(Boolean);
+  }, [activeVenue, cart]);
+
+  const cartGroups = useMemo(() => {
+    const byVendor = new Map();
+    for (const entry of cartEntries) {
+      if (!byVendor.has(entry.vendorId)) {
+        const vendorMeta = activeVenue?.vendors?.find(
+          (v) => v.id === entry.vendorId
+        );
+        byVendor.set(entry.vendorId, {
+          vendorId: entry.vendorId,
+          vendorName: entry.vendorName,
+          vendorArea: vendorMeta?.area || '',
+          avgPrepMins: vendorMeta?.avgPrepMins || entry.prepTimeMins || 5,
+          items: [],
+          subtotal: 0,
+          itemCount: 0,
+        });
       }
-      return { ...prev, [selectedVenueId]: updatedVenueCart };
-    });
-  };
+      const group = byVendor.get(entry.vendorId);
+      group.items.push(entry);
+      group.subtotal += entry.price * entry.qty;
+      group.itemCount += entry.qty;
+    }
+    return Array.from(byVendor.values());
+  }, [cartEntries, activeVenue]);
 
-  const clearVenueCart = () => {
+  const updateCartItem = useCallback(
+    (itemId, delta) => {
+      if (!activeVenue) return;
+      const targetItem = activeVenue.menuItems.find((i) => i.id === itemId);
+      if (!targetItem) return;
+
+      setCartByVenue((prev) => {
+        const currentVenueCart = prev[selectedVenueId] || {};
+        const nextCount = Math.max(0, (currentVenueCart[itemId] || 0) + delta);
+        const updatedVenueCart = { ...currentVenueCart };
+        if (nextCount === 0) {
+          delete updatedVenueCart[itemId];
+        } else {
+          updatedVenueCart[itemId] = nextCount;
+        }
+        return { ...prev, [selectedVenueId]: updatedVenueCart };
+      });
+    },
+    [activeVenue, selectedVenueId]
+  );
+
+  const clearVenueCart = useCallback(() => {
     setCartByVenue((prev) => ({ ...prev, [selectedVenueId]: {} }));
-  };
-
-  const cartEntries = activeVenue
-    ? Object.entries(cart)
-        .map(([id, qty]) => {
-          const product = activeVenue.menuItems.find((item) => item.id === id);
-          return product ? { ...product, qty } : null;
-        })
-        .filter(Boolean)
-    : [];
+  }, [selectedVenueId]);
 
   const cartTotalCount = cartEntries.reduce((sum, entry) => sum + entry.qty, 0);
   const cartSubtotal = cartEntries.reduce(
@@ -234,8 +293,13 @@ export function VenueProvider({ children, initialVenuesForTest = null }) {
         setSelectedScheduleId,
         deliveryNote,
         setDeliveryNote,
+        activeOrderId,
+        setActiveOrderId,
+        activeCheckoutRef,
+        setActiveCheckoutRef,
         cart,
         cartEntries,
+        cartGroups,
         cartTotalCount,
         cartSubtotal,
         updateCartItem,

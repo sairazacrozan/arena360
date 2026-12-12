@@ -28,6 +28,8 @@ class Venue(Base):
     event_title: Mapped[str] = mapped_column(String(160), nullable=False)
     event_subtitle: Mapped[str] = mapped_column(String(200), nullable=False)
     hours_display: Mapped[str] = mapped_column(String(120), nullable=False)
+    opens_at_ist: Mapped[str] = mapped_column(String(5), nullable=False, default="09:00")
+    closes_at_ist: Mapped[str] = mapped_column(String(5), nullable=False, default="23:00")
     countdown_label: Mapped[str] = mapped_column(String(100), nullable=False)
     time_saved_food_mins: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     time_saved_gate_mins: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

@@ -1,3 +1,4 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Accessibility,
   ArrowRight,
@@ -23,6 +24,7 @@ import StatusPill from '../components/StatusPill';
 import TicketCard from '../components/TicketCard';
 import VenueSelector from '../components/VenueSelector';
 import { useVenue } from '../hooks/useVenue';
+import { apiClient } from '../services/apiClient';
 import {
   formatCurrency,
   getAccessibleEntrance,
@@ -35,10 +37,57 @@ export default function FanHomePage() {
   const {
     selectedVenue,
     selectedLocation,
+    activeOrderId,
     cart,
     cartTotalCount,
     updateCartItem,
   } = useVenue();
+
+  const [latestOrder, setLatestOrder] = useState(null);
+
+  const visitorActor = useMemo(
+    () => ({ role: 'visitor', actorId: selectedVenue.visitor.id || '' }),
+    [selectedVenue.visitor.id]
+  );
+
+  const loadLatestOrder = useCallback(async () => {
+    if (!visitorActor.actorId) return;
+    try {
+      const list = await apiClient.listOrders(
+        { venueId: selectedVenue.id, userId: visitorActor.actorId },
+        visitorActor
+      );
+      if (list.length > 0) {
+        const chosen = activeOrderId
+          ? list.find((o) => o.id === activeOrderId) || list[0]
+          : list[0];
+        setLatestOrder(chosen);
+      } else {
+        setLatestOrder(null);
+      }
+    } catch {
+      // Non-blocking on Home; full error recovery lives on Food & Drinks Track tab
+    }
+  }, [selectedVenue.id, activeOrderId, visitorActor]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      loadLatestOrder();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [loadLatestOrder]);
+
+  useEffect(() => {
+    if (
+      !latestOrder ||
+      latestOrder.status === 'delivered' ||
+      latestOrder.status === 'cancelled'
+    ) {
+      return undefined;
+    }
+    const timer = window.setInterval(loadLatestOrder, 10000);
+    return () => window.clearInterval(timer);
+  }, [latestOrder, loadLatestOrder]);
 
   const recommendedEntrance = getRecommendedEntrance(selectedVenue);
   const accessibleEntrance = getAccessibleEntrance(selectedVenue);
@@ -362,7 +411,7 @@ export default function FanHomePage() {
       {/* Active Order Preview + Arena Buddy */}
       <div className="grid gap-6 lg:grid-cols-12">
         <div className="lg:col-span-7">
-          <OrderTrackingPreview order={selectedVenue.sampleOrderTracking} />
+          <OrderTrackingPreview order={latestOrder || selectedVenue.sampleOrderTracking} />
         </div>
 
         <section className="flex flex-col justify-between rounded-xl border border-[#E3E6E1] bg-white p-5 lg:col-span-5">
