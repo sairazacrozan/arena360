@@ -38,6 +38,15 @@ IST = timezone(timedelta(hours=5, minutes=30))
 DEMO_TIMESTAMP = datetime(2026, 12, 12, 11, 30, tzinfo=IST)
 
 
+def _next_ist_occurrence(hour: int, minute: int) -> datetime:
+    """Return the next upcoming IST timestamp for the given clock time (today or tomorrow)."""
+    now_ist = datetime.now(IST)
+    candidate = now_ist.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if candidate <= now_ist + timedelta(minutes=10):
+        candidate += timedelta(days=1)
+    return candidate.astimezone(timezone.utc)
+
+
 SEED_VENUES = [
     {
         "venue": {
@@ -86,11 +95,90 @@ SEED_VENUES = [
         ],
         "order": {"id": "SS-4821", "vendor_id": "v-st-1", "location_id": "loc-st-1", "item_id": "st-food-1", "qty": 1, "status": "on_the_way", "delivery_id": "del-kva-1", "walk_mins": 5},
         "shuttles": [
-            {"id": "st-sh-1", "route_name": "Route S1 — MG Road Metro Express", "departure_window": "20:45 IST (Post-Session)", "bay": "North Shuttle Bay 2", "capacity": 48, "seats_remaining": 14, "duration_mins": 16, "status": "Available"},
-            {"id": "st-sh-2", "route_name": "Route S2 — Indiranagar Park & Ride", "departure_window": "20:50 IST (Post-Session)", "bay": "West Shuttle Bay 1", "capacity": 48, "seats_remaining": 6, "duration_mins": 18, "status": "Filling Fast"},
+            {
+                "id": "st-sh-1",
+                "route_name": "Route S1 — MG Road Metro Express",
+                "pickup_location": "MG Road Metro Exit 2",
+                "dropoff_location": "Kaveri Arena · North Shuttle Bay 2 (near Gate C)",
+                "nearest_gate_id": "gate-c",
+                "departure_window": "20:45 IST (Post-Session)",
+                "dep_hm": (20, 45),
+                "bay": "North Shuttle Bay 2",
+                "capacity": 48,
+                "seats_remaining": 18,
+                "duration_mins": 16,
+                "is_accessible": True,
+                "accessibility_detail": "Low-floor hydraulic wheelchair ramp & priority seating",
+                "status": "Available",
+            },
+            {
+                "id": "st-sh-2",
+                "route_name": "Route S2 — Indiranagar Park & Ride",
+                "pickup_location": "Indiranagar 100ft Road Hub",
+                "dropoff_location": "Kaveri Arena · West Shuttle Bay 1 (near Gate B)",
+                "nearest_gate_id": "gate-b",
+                "departure_window": "20:50 IST (Post-Session)",
+                "dep_hm": (20, 50),
+                "bay": "West Shuttle Bay 1",
+                "capacity": 48,
+                "seats_remaining": 6,
+                "duration_mins": 18,
+                "is_accessible": False,
+                "accessibility_detail": "Standard coach (2 steps)",
+                "status": "Filling Fast",
+            },
+            {
+                "id": "st-sh-3",
+                "route_name": "Route S3 — Cubbon Express Loop",
+                "pickup_location": "Cubbon Park Central Bay",
+                "dropoff_location": "Kaveri Arena · South Drop Curb (near Gate A)",
+                "nearest_gate_id": "gate-a",
+                "departure_window": "20:30 IST (Early Exit)",
+                "dep_hm": (20, 30),
+                "bay": "South Express Bay 3",
+                "capacity": 36,
+                "seats_remaining": 0,
+                "duration_mins": 14,
+                "is_accessible": True,
+                "accessibility_detail": "Step-free electric mini-coach",
+                "status": "Full",
+            },
         ],
         "parking": [
-            {"id": "st-pk-c", "zone_name": "Lot C — West Terrace", "bay_label": "Bay C-44 (Covered)", "walk_note": "6 min walk to Gate C", "exit_route": "Exit via Outer Ring Feeder South", "occupancy_percent": 78, "is_sample_user_pin": True},
+            {
+                "id": "st-pk-c",
+                "zone_name": "Lot C — West Terrace",
+                "bay_label": "Bay C-44 (Covered)",
+                "total_spaces": 320,
+                "occupied_spaces": 250,
+                "accessible_total_spaces": 24,
+                "accessible_occupied_spaces": 14,
+                "nearest_gate_id": "gate-b",
+                "distance_meters": 340,
+                "walking_time_mins": 5,
+                "operating_status": "Open",
+                "walk_note": "5 min walk to Gate B · 6 min walk to Gate C",
+                "exit_route": "Exit via Outer Ring Feeder South",
+                "occupancy_percent": 78,
+                "is_sample_user_pin": True,
+            },
+            {
+                "id": "st-pk-ne",
+                "zone_name": "Parking Zone B — North-East Plaza",
+                "bay_label": "Bay B-12 (Open & Step-Free)",
+                "total_spaces": 240,
+                "occupied_spaces": 112,
+                "accessible_total_spaces": 20,
+                "accessible_occupied_spaces": 5,
+                "nearest_gate_id": "gate-c",
+                "distance_meters": 180,
+                "walking_time_mins": 3,
+                "operating_status": "Open",
+                "walk_note": "3 min flat walk directly to Gate C",
+                "exit_route": "Exit via Kasturba Link Eastbound",
+                "occupancy_percent": 47,
+                "is_sample_user_pin": False,
+            },
         ],
     },
     {
@@ -139,10 +227,74 @@ SEED_VENUES = [
         ],
         "order": {"id": "SS-7109", "vendor_id": "v-wp-1", "location_id": "loc-wp-1", "item_id": "wp-food-1", "qty": 2, "status": "on_the_way", "delivery_id": "del-nl-1", "walk_mins": 4},
         "shuttles": [
-            {"id": "wp-sh-1", "route_name": "Coastal Loop A — Calangute & Candolim", "departure_window": "17:30 IST · Every 20 mins", "bay": "Oasis Coach Bay 1", "capacity": 40, "seats_remaining": 19, "duration_mins": 14, "status": "Available"},
+            {
+                "id": "wp-sh-1",
+                "route_name": "Coastal Loop A — Calangute & Candolim",
+                "pickup_location": "Calangute Beach Circle",
+                "dropoff_location": "Neela Lagoon · Cabana Express Bay",
+                "nearest_gate_id": "wp-gate-cabana",
+                "departure_window": "17:30 IST · Every 20 mins",
+                "dep_hm": (17, 30),
+                "bay": "Oasis Coach Bay 1",
+                "capacity": 40,
+                "seats_remaining": 19,
+                "duration_mins": 14,
+                "is_accessible": True,
+                "accessibility_detail": "Step-free beach shuttle with wide luggage & buggy bay",
+                "status": "Available",
+            },
+            {
+                "id": "wp-sh-2",
+                "route_name": "Panjim Waterfront Shuttle B",
+                "pickup_location": "Panjim Jetty Terminal",
+                "dropoff_location": "Neela Lagoon · Main Oasis Forecourt",
+                "nearest_gate_id": "wp-entry-main",
+                "departure_window": "18:00 IST · Express",
+                "dep_hm": (18, 0),
+                "bay": "Oasis Coach Bay 2",
+                "capacity": 40,
+                "seats_remaining": 8,
+                "duration_mins": 22,
+                "is_accessible": False,
+                "accessibility_detail": "Standard air-conditioned coach",
+                "status": "Filling Fast",
+            },
         ],
         "parking": [
-            {"id": "wp-pk-2", "zone_name": "Palm Lot P2 — Shaded Family Bays", "bay_label": "Row G · Bay 18", "walk_note": "4 min walk to Cabana Express Gate", "exit_route": "Exit via Coastal Road Eastbound", "occupancy_percent": 71, "is_sample_user_pin": True},
+            {
+                "id": "wp-pk-2",
+                "zone_name": "Palm Lot P2 — Shaded Family Bays",
+                "bay_label": "Row G · Bay 18",
+                "total_spaces": 180,
+                "occupied_spaces": 128,
+                "accessible_total_spaces": 18,
+                "accessible_occupied_spaces": 6,
+                "nearest_gate_id": "wp-gate-cabana",
+                "distance_meters": 210,
+                "walking_time_mins": 4,
+                "operating_status": "Open",
+                "walk_note": "4 min shaded walk to Cabana Express Gate",
+                "exit_route": "Exit via Coastal Road Eastbound",
+                "occupancy_percent": 71,
+                "is_sample_user_pin": True,
+            },
+            {
+                "id": "wp-pk-1",
+                "zone_name": "Oasis Lot P1 — Main Coach & Car Plaza",
+                "bay_label": "Row A · Bay 04",
+                "total_spaces": 260,
+                "occupied_spaces": 234,
+                "accessible_total_spaces": 16,
+                "accessible_occupied_spaces": 13,
+                "nearest_gate_id": "wp-entry-main",
+                "distance_meters": 290,
+                "walking_time_mins": 5,
+                "operating_status": "Filling Fast",
+                "walk_note": "5 min walk to Main Oasis Gate",
+                "exit_route": "Exit via Aguada Link Road",
+                "occupancy_percent": 90,
+                "is_sample_user_pin": False,
+            },
         ],
     },
     {
@@ -189,10 +341,74 @@ SEED_VENUES = [
         ],
         "order": {"id": "SS-3318", "vendor_id": "v-ap-1", "location_id": "loc-ap-1", "item_id": "ap-food-1", "qty": 1, "status": "ready", "delivery_id": "del-ap-1", "walk_mins": 3},
         "shuttles": [
-            {"id": "ap-sh-1", "route_name": "Hills Express — Pune Station Link", "departure_window": "20:30 IST · Post-Parade", "bay": "Timber Coach Bay 2", "capacity": 48, "seats_remaining": 22, "duration_mins": 22, "status": "Available"},
+            {
+                "id": "ap-sh-1",
+                "route_name": "Hills Express — Pune Station Link",
+                "pickup_location": "Pune Junction Bay 4",
+                "dropoff_location": "Aravalli Park · North Timber Plaza",
+                "nearest_gate_id": "ap-gate-north",
+                "departure_window": "20:30 IST · Post-Parade",
+                "dep_hm": (20, 30),
+                "bay": "Timber Coach Bay 2",
+                "capacity": 48,
+                "seats_remaining": 22,
+                "duration_mins": 22,
+                "is_accessible": True,
+                "accessibility_detail": "Wheelchair lift equipped + paved drop-off at North Gate",
+                "status": "Available",
+            },
+            {
+                "id": "ap-sh-2",
+                "route_name": "Hinjawadi Weekend Shuttle",
+                "pickup_location": "Hinjawadi Phase 1 Circle",
+                "dropoff_location": "Aravalli Park · East Woodland Curb",
+                "nearest_gate_id": "ap-gate-east",
+                "departure_window": "20:45 IST · Direct",
+                "dep_hm": (20, 45),
+                "bay": "East Woodland Bay 1",
+                "capacity": 40,
+                "seats_remaining": 14,
+                "duration_mins": 19,
+                "is_accessible": False,
+                "accessibility_detail": "Standard express coach",
+                "status": "Available",
+            },
         ],
         "parking": [
-            {"id": "ap-pk-b", "zone_name": "Pine Lot B — Main Family Parking", "bay_label": "Zone 4 · Space 82", "walk_note": "3 min walk to East Woodland Entry", "exit_route": "Exit via Expressway Link North", "occupancy_percent": 69, "is_sample_user_pin": True},
+            {
+                "id": "ap-pk-b",
+                "zone_name": "Pine Lot B — Main Family Parking",
+                "bay_label": "Zone 4 · Space 82",
+                "total_spaces": 280,
+                "occupied_spaces": 193,
+                "accessible_total_spaces": 14,
+                "accessible_occupied_spaces": 8,
+                "nearest_gate_id": "ap-gate-east",
+                "distance_meters": 210,
+                "walking_time_mins": 3,
+                "operating_status": "Open",
+                "walk_note": "3 min walk to East Woodland Entry",
+                "exit_route": "Exit via Expressway Link North",
+                "occupancy_percent": 69,
+                "is_sample_user_pin": True,
+            },
+            {
+                "id": "ap-pk-n",
+                "zone_name": "Timber Deck A — Step-Free Courtyard",
+                "bay_label": "Deck A · Bay 10",
+                "total_spaces": 160,
+                "occupied_spaces": 74,
+                "accessible_total_spaces": 24,
+                "accessible_occupied_spaces": 5,
+                "nearest_gate_id": "ap-gate-north",
+                "distance_meters": 150,
+                "walking_time_mins": 2,
+                "operating_status": "Open",
+                "walk_note": "2 min paved walk to North Timber Gate",
+                "exit_route": "Exit via Old Mumbai-Pune Spur",
+                "occupancy_percent": 46,
+                "is_sample_user_pin": False,
+            },
         ],
     },
     {
@@ -237,10 +453,74 @@ SEED_VENUES = [
         ],
         "order": {"id": "SS-6204", "vendor_id": "v-rs-1", "location_id": "loc-rs-1", "item_id": "rs-food-1", "qty": 1, "status": "on_the_way", "delivery_id": "del-rs-1", "walk_mins": 3},
         "shuttles": [
-            {"id": "rs-sh-1", "route_name": "Kovalam Lighthouse Electric Shuttle", "departure_window": "19:00 IST · Every 30 mins", "bay": "Marina Portico", "capacity": 16, "seats_remaining": 11, "duration_mins": 10, "status": "Available"},
+            {
+                "id": "rs-sh-1",
+                "route_name": "Kovalam Lighthouse Electric Shuttle",
+                "pickup_location": "Marina Portico",
+                "dropoff_location": "Lighthouse Promenade & South Cove Gate",
+                "nearest_gate_id": "rs-gate-beach",
+                "departure_window": "19:00 IST · Every 30 mins",
+                "dep_hm": (19, 0),
+                "bay": "Marina Portico",
+                "capacity": 16,
+                "seats_remaining": 11,
+                "duration_mins": 10,
+                "is_accessible": True,
+                "accessibility_detail": "Step-free electric buggy with ramp",
+                "status": "Available",
+            },
+            {
+                "id": "rs-sh-2",
+                "route_name": "Trivandrum Heritage Airport Transfer",
+                "pickup_location": "Main Lobby Porch",
+                "dropoff_location": "Trivandrum Terminal 2",
+                "nearest_gate_id": "rs-gate-lobby",
+                "departure_window": "21:15 IST · Evening Coach",
+                "dep_hm": (21, 15),
+                "bay": "Lobby Valet Bay 1",
+                "capacity": 24,
+                "seats_remaining": 16,
+                "duration_mins": 25,
+                "is_accessible": True,
+                "accessibility_detail": "Accessible coach with priority front row",
+                "status": "Available",
+            },
         ],
         "parking": [
-            {"id": "rs-pk-1", "zone_name": "Marina Valet Deck", "bay_label": "Bay M-12 (EV Ready)", "walk_note": "2 min walk to Main Lobby", "exit_route": "Exit via Lighthouse Cliff Road", "occupancy_percent": 66, "is_sample_user_pin": True},
+            {
+                "id": "rs-pk-1",
+                "zone_name": "Marina Valet Deck",
+                "bay_label": "Bay M-12 (EV Ready)",
+                "total_spaces": 90,
+                "occupied_spaces": 59,
+                "accessible_total_spaces": 12,
+                "accessible_occupied_spaces": 3,
+                "nearest_gate_id": "rs-gate-lobby",
+                "distance_meters": 120,
+                "walking_time_mins": 2,
+                "operating_status": "Open",
+                "walk_note": "2 min walk to Main Lobby",
+                "exit_route": "Exit via Lighthouse Cliff Road",
+                "occupancy_percent": 66,
+                "is_sample_user_pin": True,
+            },
+            {
+                "id": "rs-pk-2",
+                "zone_name": "South Cove Terrace Parking",
+                "bay_label": "Bay SC-08 (Shaded)",
+                "total_spaces": 70,
+                "occupied_spaces": 28,
+                "accessible_total_spaces": 10,
+                "accessible_occupied_spaces": 2,
+                "nearest_gate_id": "rs-gate-beach",
+                "distance_meters": 95,
+                "walking_time_mins": 2,
+                "operating_status": "Open",
+                "walk_note": "2 min flat boardwalk to South Cove Gate",
+                "exit_route": "Exit via Coastal Grove Lane",
+                "occupancy_percent": 40,
+                "is_sample_user_pin": False,
+            },
         ],
     },
     {
@@ -285,10 +565,74 @@ SEED_VENUES = [
         ],
         "order": {"id": "SS-8902", "vendor_id": "v-ev-1", "location_id": "loc-ev-1", "item_id": "ev-food-1", "qty": 1, "status": "on_the_way", "delivery_id": "del-ev-1", "walk_mins": 4},
         "shuttles": [
-            {"id": "ev-sh-1", "route_name": "HITEC City Night Link Shuttle", "departure_window": "22:45 IST (Post-Show)", "bay": "Pavilion West Curb", "capacity": 45, "seats_remaining": 17, "duration_mins": 14, "status": "Available"},
+            {
+                "id": "ev-sh-1",
+                "route_name": "HITEC City Night Link Shuttle",
+                "pickup_location": "Raidurg Metro Skywalk",
+                "dropoff_location": "Deccan Live · East Mezzanine Curb",
+                "nearest_gate_id": "ev-door-east",
+                "departure_window": "22:45 IST (Post-Show)",
+                "dep_hm": (22, 45),
+                "bay": "Pavilion West Curb",
+                "capacity": 45,
+                "seats_remaining": 17,
+                "duration_mins": 14,
+                "is_accessible": True,
+                "accessibility_detail": "Low-floor bus with step-free mezzanine lift drop-off",
+                "status": "Available",
+            },
+            {
+                "id": "ev-sh-2",
+                "route_name": "Banjara Hills Late Express",
+                "pickup_location": "Jubilee Checkpost Hub",
+                "dropoff_location": "Deccan Live · Main Atrium Curb",
+                "nearest_gate_id": "ev-door-main",
+                "departure_window": "23:00 IST (Post-Show)",
+                "dep_hm": (23, 0),
+                "bay": "Atrium South Bay 2",
+                "capacity": 40,
+                "seats_remaining": 24,
+                "duration_mins": 16,
+                "is_accessible": False,
+                "accessibility_detail": "Standard concert shuttle",
+                "status": "Available",
+            },
         ],
         "parking": [
-            {"id": "ev-pk-1", "zone_name": "Atrium Multi-Storey", "bay_label": "Level 2 · Bay 34", "walk_note": "2 min covered bridge to East Mezzanine Door", "exit_route": "Exit via Jubilee Ring Road", "occupancy_percent": 81, "is_sample_user_pin": True},
+            {
+                "id": "ev-pk-1",
+                "zone_name": "Atrium Multi-Storey",
+                "bay_label": "Level 2 · Bay 34",
+                "total_spaces": 220,
+                "occupied_spaces": 178,
+                "accessible_total_spaces": 18,
+                "accessible_occupied_spaces": 7,
+                "nearest_gate_id": "ev-door-east",
+                "distance_meters": 140,
+                "walking_time_mins": 2,
+                "operating_status": "Open",
+                "walk_note": "2 min covered bridge to East Mezzanine Door",
+                "exit_route": "Exit via Jubilee Ring Road",
+                "occupancy_percent": 81,
+                "is_sample_user_pin": True,
+            },
+            {
+                "id": "ev-pk-2",
+                "zone_name": "East Plaza Valet & EV Lot",
+                "bay_label": "Zone E · Bay 09",
+                "total_spaces": 140,
+                "occupied_spaces": 62,
+                "accessible_total_spaces": 14,
+                "accessible_occupied_spaces": 3,
+                "nearest_gate_id": "ev-door-east",
+                "distance_meters": 110,
+                "walking_time_mins": 2,
+                "operating_status": "Open",
+                "walk_note": "2 min step-free path to East Mezzanine Door",
+                "exit_route": "Exit via Cable Bridge Bypass",
+                "occupancy_percent": 44,
+                "is_sample_user_pin": False,
+            },
         ],
     },
 ]
@@ -645,48 +989,104 @@ def seed_database(db: Session, demo_password: str | None = None) -> dict[str, in
         )
 
         for idx, sh in enumerate(entry["shuttles"]):
-            db.merge(
-                Shuttle(
-                    id=sh["id"],
-                    venue_id=venue_id,
-                    route_name=sh["route_name"],
-                    departure_window=sh["departure_window"],
-                    bay=sh["bay"],
-                    capacity=sh["capacity"],
-                    seats_remaining=sh["seats_remaining"],
-                    duration_mins=sh["duration_mins"],
-                    status=sh["status"],
-                    is_demo=True,
-                )
-            )
-            if idx == 0:
-                db.flush()
-                db.merge(
-                    ShuttleReservation(
-                        id=f"res-{sh['id']}",
+            dep_h, dep_m = sh["dep_hm"]
+            dep_at = _next_ist_occurrence(dep_h, dep_m)
+            arr_at = dep_at + timedelta(minutes=sh["duration_mins"])
+            existing_sh = db.scalar(select(Shuttle).where(Shuttle.id == sh["id"]))
+            if existing_sh is None:
+                db.add(
+                    Shuttle(
+                        id=sh["id"],
                         venue_id=venue_id,
-                        shuttle_id=sh["id"],
-                        user_id=visitor["id"],
-                        seats_reserved=1,
-                        status="Sample Hold",
+                        route_name=sh["route_name"],
+                        pickup_location=sh["pickup_location"],
+                        dropoff_location=sh["dropoff_location"],
+                        nearest_gate_id=sh["nearest_gate_id"],
+                        departure_window=sh["departure_window"],
+                        departure_at=dep_at,
+                        estimated_arrival_at=arr_at,
+                        bay=sh["bay"],
+                        capacity=sh["capacity"],
+                        seats_remaining=sh["seats_remaining"],
+                        duration_mins=sh["duration_mins"],
+                        is_accessible=sh["is_accessible"],
+                        accessibility_detail=sh["accessibility_detail"],
+                        status=sh["status"],
                         is_demo=True,
                     )
                 )
+            elif not existing_sh.pickup_location:
+                existing_sh.pickup_location = sh["pickup_location"]
+                existing_sh.dropoff_location = sh["dropoff_location"]
+                existing_sh.nearest_gate_id = sh["nearest_gate_id"]
+                existing_sh.departure_at = existing_sh.departure_at or dep_at
+                existing_sh.estimated_arrival_at = existing_sh.estimated_arrival_at or arr_at
+                existing_sh.is_accessible = sh["is_accessible"]
+                existing_sh.accessibility_detail = sh["accessibility_detail"]
+
+            if idx == 0:
+                db.flush()
+                res_id = f"res-{sh['id']}"
+                existing_res = db.scalar(select(ShuttleReservation).where(ShuttleReservation.id == res_id))
+                if existing_res is None:
+                    db.add(
+                        ShuttleReservation(
+                            id=res_id,
+                            reservation_reference=f"SH-{venue_short.upper()[:3]}-DEMO1",
+                            venue_id=venue_id,
+                            shuttle_id=sh["id"],
+                            user_id=visitor["id"],
+                            seats_reserved=1,
+                            route_name_snapshot=sh["route_name"],
+                            departure_window_snapshot=sh["departure_window"],
+                            requires_accessible=sh["is_accessible"],
+                            notes="Sample demonstration hold",
+                            status="Sample Hold",
+                            is_demo=True,
+                        )
+                    )
+                elif not existing_res.reservation_reference:
+                    existing_res.reservation_reference = f"SH-{venue_short.upper()[:3]}-DEMO1"
+                    existing_res.route_name_snapshot = sh["route_name"]
+                    existing_res.departure_window_snapshot = sh["departure_window"]
+                    existing_res.requires_accessible = sh["is_accessible"]
 
         for pk in entry["parking"]:
-            db.merge(
-                ParkingLocation(
-                    id=pk["id"],
-                    venue_id=venue_id,
-                    zone_name=pk["zone_name"],
-                    bay_label=pk["bay_label"],
-                    walk_note=pk["walk_note"],
-                    exit_route=pk["exit_route"],
-                    occupancy_percent=pk["occupancy_percent"],
-                    is_sample_user_pin=pk["is_sample_user_pin"],
-                    is_demo=True,
+            existing_pk = db.scalar(select(ParkingLocation).where(ParkingLocation.id == pk["id"]))
+            if existing_pk is None:
+                db.add(
+                    ParkingLocation(
+                        id=pk["id"],
+                        venue_id=venue_id,
+                        zone_name=pk["zone_name"],
+                        bay_label=pk["bay_label"],
+                        total_spaces=pk["total_spaces"],
+                        occupied_spaces=pk["occupied_spaces"],
+                        accessible_total_spaces=pk["accessible_total_spaces"],
+                        accessible_occupied_spaces=pk["accessible_occupied_spaces"],
+                        nearest_gate_id=pk["nearest_gate_id"],
+                        distance_meters=pk["distance_meters"],
+                        walking_time_mins=pk["walking_time_mins"],
+                        operating_status=pk["operating_status"],
+                        walk_note=pk["walk_note"],
+                        exit_route=pk["exit_route"],
+                        occupancy_percent=pk["occupancy_percent"],
+                        is_sample_user_pin=pk["is_sample_user_pin"],
+                        is_demo=True,
+                    )
                 )
-            )
+            elif existing_pk.nearest_gate_id is None:
+                existing_pk.total_spaces = pk["total_spaces"]
+                existing_pk.occupied_spaces = pk["occupied_spaces"]
+                existing_pk.accessible_total_spaces = pk["accessible_total_spaces"]
+                existing_pk.accessible_occupied_spaces = pk["accessible_occupied_spaces"]
+                existing_pk.nearest_gate_id = pk["nearest_gate_id"]
+                existing_pk.distance_meters = pk["distance_meters"]
+                existing_pk.walking_time_mins = pk["walking_time_mins"]
+                existing_pk.operating_status = pk["operating_status"]
+                existing_pk.walk_note = pk["walk_note"]
+                existing_pk.exit_route = pk["exit_route"]
+                existing_pk.occupancy_percent = pk["occupancy_percent"]
 
     db.commit()
     return counts

@@ -320,4 +320,73 @@ export const apiClient = {
       { token }
     );
   },
+
+  // Intelligent Shuttle & Parking endpoints
+  getVenueShuttles(venueId) {
+    return requestJson(`/api/venues/${encodeURIComponent(venueId)}/shuttles`);
+  },
+  getVenueParking(venueId) {
+    return requestJson(`/api/venues/${encodeURIComponent(venueId)}/parking`);
+  },
+  getTransportRecommendations(
+    venueId,
+    { ticketId = null, requireAccessible = false } = {},
+    token = null
+  ) {
+    const params = new URLSearchParams();
+    if (ticketId) params.set('ticket_id', ticketId);
+    if (requireAccessible) params.set('require_accessible', 'true');
+    const qs = params.toString();
+    return requestJson(
+      `/api/venues/${encodeURIComponent(venueId)}/transport-recommendations${qs ? `?${qs}` : ''}`,
+      { token }
+    );
+  },
+  createShuttleReservation(payload, token, idempotencyKey) {
+    return requestJson('/api/shuttle-reservations', {
+      method: 'POST',
+      body: payload,
+      token,
+      idempotencyKey,
+    });
+  },
+  listShuttleReservations(venueId = null, token) {
+    const qs = venueId ? `?venue_id=${encodeURIComponent(venueId)}` : '';
+    return requestJson(`/api/shuttle-reservations${qs}`, { token });
+  },
+  getShuttleReservation(reservationId, token) {
+    return requestJson(
+      `/api/shuttle-reservations/${encodeURIComponent(reservationId)}`,
+      { token }
+    );
+  },
+  cancelShuttleReservation(reservationId, token) {
+    return requestJson(
+      `/api/shuttle-reservations/${encodeURIComponent(reservationId)}/cancel`,
+      {
+        method: 'POST',
+        token,
+      }
+    );
+  },
+  getAdminTransportOverview(venueId, token) {
+    return requestJson(
+      `/api/admin/venues/${encodeURIComponent(venueId)}/transport`,
+      { token }
+    );
+  },
+  updateAdminShuttle(shuttleId, payload, token) {
+    return requestJson(`/api/admin/shuttles/${encodeURIComponent(shuttleId)}`, {
+      method: 'PATCH',
+      body: payload,
+      token,
+    });
+  },
+  updateAdminParking(parkingId, payload, token) {
+    return requestJson(`/api/admin/parking/${encodeURIComponent(parkingId)}`, {
+      method: 'PATCH',
+      body: payload,
+      token,
+    });
+  },
 };

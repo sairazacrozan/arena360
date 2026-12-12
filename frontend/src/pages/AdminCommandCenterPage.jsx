@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  Bus,
+  Car,
   CheckCircle2,
   Clock,
   DoorOpen,
@@ -78,8 +80,12 @@ export default function AdminCommandCenterPage() {
   const [isMutating, setIsMutating] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [actionFeedback, setActionFeedback] = useState('');
+  const [transportOverview, setTransportOverview] = useState(null);
+  const [departureEdits, setDepartureEdits] = useState({});
 
   const venueId = selectedVenue.id;
+  const adminVenueId = user?.venue_id || null;
+  const selectedVenueName = selectedVenue.name;
 
   const loadAdminGateFlow = useCallback(
     async ({ silent = false } = {}) => {
@@ -95,7 +101,42 @@ export default function AdminCommandCenterPage() {
         ]);
         setGateFlow(flowResp);
         setAlerts(alertsResp);
+
+        if (isAdminAuthorized && accessToken && adminVenueId === venueId) {
+          const tOverview = await apiClient.getAdminTransportOverview(
+            venueId,
+            accessToken
+          );
+          setTransportOverview(tOverview);
+        } else {
+          const [shResp, pkResp] = await Promise.all([
+            apiClient.getVenueShuttles(venueId),
+            apiClient.getVenueParking(venueId),
+          ]);
+          setTransportOverview({
+            venue_id: venueId,
+            venue_name: selectedVenueName,
+            shuttles: shResp.shuttles || [],
+            parking_locations: pkResp.parking_locations || [],
+            reservations: [],
+            total_active_reservations: 0,
+            total_reserved_seats: 0,
+            total_parking_available: (pkResp.parking_locations || []).reduce(
+              (acc, p) => acc + p.available_spaces,
+              0
+            ),
+            total_parking_capacity: (pkResp.parking_locations || []).reduce(
+              (acc, p) => acc + p.total_spaces,
+              0
+            ),
+            telemetry_notice: pkResp.occupancy_notice || '',
+          });
+        }
       } catch (err) {
+        if (err?.status === 401) {
+          handleUnauthorized();
+          return;
+        }
         setErrorMessage(
           err?.message ||
             'Unable to load GateFlow admin telemetry from the backend.'
@@ -106,7 +147,7 @@ export default function AdminCommandCenterPage() {
         }
       }
     },
-    [venueId]
+    [venueId, isAdminAuthorized, accessToken, adminVenueId, selectedVenueName, handleUnauthorized]
   );
 
   useEffect(() => {
@@ -209,6 +250,50 @@ export default function AdminCommandCenterPage() {
         return;
       }
       setErrorMessage(err?.message || 'Failed to acknowledge alert.');
+    } finally {
+      setIsMutating(false);
+    }
+  };
+
+  const handleUpdateShuttle = async (shuttleId, patchBody, feedbackLabel) => {
+    if (!isAdminAuthorized || !accessToken || isMutating) {
+      setErrorMessage('Sign in as an authorized venue administrator to update shuttles.');
+      return;
+    }
+    setIsMutating(true);
+    setErrorMessage('');
+    try {
+      await apiClient.updateAdminShuttle(shuttleId, patchBody, accessToken);
+      await loadAdminGateFlow({ silent: true });
+      setActionFeedback(feedbackLabel);
+    } catch (err) {
+      if (err?.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+      setErrorMessage(err?.message || 'Unable to update shuttle settings.');
+    } finally {
+      setIsMutating(false);
+    }
+  };
+
+  const handleUpdateParking = async (parkingId, patchBody, feedbackLabel) => {
+    if (!isAdminAuthorized || !accessToken || isMutating) {
+      setErrorMessage('Sign in as an authorized venue administrator to update parking occupancy.');
+      return;
+    }
+    setIsMutating(true);
+    setErrorMessage('');
+    try {
+      await apiClient.updateAdminParking(parkingId, patchBody, accessToken);
+      await loadAdminGateFlow({ silent: true });
+      setActionFeedback(feedbackLabel);
+    } catch (err) {
+      if (err?.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+      setErrorMessage(err?.message || 'Unable to update simulated parking availability.');
     } finally {
       setIsMutating(false);
     }
@@ -849,6 +934,264 @@ export default function AdminCommandCenterPage() {
                   </p>
                 </div>
                 <StatusPill label={run.status} tone="normal" />
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* Shuttle & Parking Operations */}
+      <section className="space-y-4 rounded-xl border border-[#E3E6E1] bg-white p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Bus className="h-4 w-4 text-[#142D25]" strokeWidth={1.75} />
+            <h2 className="font-display text-base font-bold text-[#18221D]">
+              Shuttle Capacity &amp; Simulated Parking Management
+            </h2>
+          </div>
+          {transportOverview ? (
+            <div className="flex flex-wrap items-center gap-2 text-xs text-[#46534D]">
+              <span className="rounded bg-[#FAFAF7] px-2.5 py-1 border border-[#E3E6E1]">
+                Active Reservations: <strong>{transportOverview.total_active_reservations}</strong> ({transportOverview.total_reserved_seats} seats)
+              </span>
+              <span className="rounded bg-[#FAFAF7] px-2.5 py-1 border border-[#E3E6E1]">
+                Parking Open: <strong>{transportOverview.total_parking_available}</strong> / {transportOverview.total_parking_capacity}
+              </span>
+            </div>
+          ) : null}
+        </div>
+
+        <div className="grid gap-6 lg:grid-cols-12">
+          {/* Shuttles Control */}
+          <div className="space-y-3 lg:col-span-7">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-[#526059]">
+              Shuttles &amp; Departure Windows
+            </h3>
+            {(transportOverview?.shuttles || []).map((shuttle) => {
+              const draftWindow =
+                departureEdits[shuttle.id] !== undefined
+                  ? departureEdits[shuttle.id]
+                  : shuttle.departure_window;
+              const isUnavailable = !shuttle.is_bookable;
+              return (
+                <div
+                  key={shuttle.id}
+                  className={`rounded-lg border p-3.5 text-xs ${
+                    isUnavailable
+                      ? 'border-[#E8C5BA] bg-[#FDF9F7]'
+                      : 'border-[#E3E6E1] bg-[#FAFAF7]'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <p className="font-semibold text-[#18221D]">{shuttle.route_name}</p>
+                      <p className="text-[#526059]">
+                        {shuttle.bay} · {shuttle.seats_remaining}/{shuttle.capacity} seats left ·{' '}
+                        {shuttle.is_accessible ? 'Accessible' : 'Standard'}
+                      </p>
+                    </div>
+                    <StatusPill
+                      label={shuttle.status}
+                      tone={
+                        shuttle.status === 'Available'
+                          ? 'optimal'
+                          : shuttle.status === 'Filling Fast'
+                            ? 'moderate'
+                            : 'attention'
+                      }
+                    />
+                  </div>
+
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    <label className="sr-only" htmlFor={`dep-${shuttle.id}`}>
+                      Departure window for {shuttle.route_name}
+                    </label>
+                    <input
+                      id={`dep-${shuttle.id}`}
+                      type="text"
+                      value={draftWindow}
+                      onChange={(e) =>
+                        setDepartureEdits((prev) => ({
+                          ...prev,
+                          [shuttle.id]: e.target.value,
+                        }))
+                      }
+                      className="min-h-[36px] flex-1 rounded-md border border-[#D8DED9] bg-white px-2.5 text-xs text-[#18221D]"
+                    />
+                    <button
+                      type="button"
+                      disabled={!isAdminAuthorized || isMutating || !draftWindow.trim()}
+                      onClick={() =>
+                        handleUpdateShuttle(
+                          shuttle.id,
+                          { departure_window: draftWindow.trim() },
+                          `Updated departure window for ${shuttle.route_name}`
+                        )
+                      }
+                      className="min-h-[36px] rounded-md border border-[#E3E6E1] bg-white px-3 py-1 font-semibold text-[#18221D] hover:bg-[#F2F4F0] cursor-pointer disabled:opacity-45"
+                    >
+                      Save Time
+                    </button>
+                    <select
+                      aria-label={`Operating status for ${shuttle.route_name}`}
+                      disabled={!isAdminAuthorized || isMutating}
+                      value={shuttle.status}
+                      onChange={(e) => {
+                        const nextStatus = e.target.value;
+                        const patch = { status: nextStatus };
+                        if (nextStatus === 'Available' && shuttle.seats_remaining === 0) {
+                          patch.seats_remaining = Math.min(10, shuttle.capacity);
+                        }
+                        handleUpdateShuttle(
+                          shuttle.id,
+                          patch,
+                          `Set ${shuttle.route_name} status to ${nextStatus}`
+                        );
+                      }}
+                      className="min-h-[36px] rounded-md border border-[#D8DED9] bg-white px-2 py-1 font-medium text-[#18221D] disabled:opacity-45"
+                    >
+                      <option value="Available">Available</option>
+                      <option value="Filling Fast">Filling Fast</option>
+                      <option value="Full">Full</option>
+                      <option value="Departed">Departed</option>
+                      <option value="Cancelled">Cancelled</option>
+                      <option value="Unavailable">Unavailable</option>
+                    </select>
+                  </div>
+                </div>
+              );
+            })}
+
+            {(transportOverview?.reservations || []).length > 0 ? (
+              <div className="pt-2">
+                <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-[#526059]">
+                  Recent Shuttle Reservations
+                </h3>
+                <div className="max-h-44 space-y-1.5 overflow-y-auto">
+                  {transportOverview.reservations.slice(0, 8).map((res) => (
+                    <div
+                      key={res.id}
+                      className="flex items-center justify-between rounded-md border border-[#E3E6E1] bg-white px-3 py-2 text-xs"
+                    >
+                      <div>
+                        <span className="font-semibold text-[#18221D]">
+                          {res.reservation_reference}
+                        </span>{' '}
+                        · {res.user_display_name} ({res.seats_reserved} seats) · {res.route_name}
+                      </div>
+                      <StatusPill
+                        label={res.status}
+                        tone={
+                          res.status === 'Reserved'
+                            ? 'optimal'
+                            : res.status === 'Cancelled'
+                              ? 'attention'
+                              : 'normal'
+                        }
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+          </div>
+
+          {/* Simulated Parking Occupancy Controls */}
+          <div className="space-y-3 lg:col-span-5">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-[#526059]">
+                Simulated Parking Occupancy
+              </h3>
+              <span className="inline-flex items-center gap-1 text-[11px] text-[#526059]">
+                <Car className="h-3.5 w-3.5 text-[#142D25]" />
+                Demo simulation only
+              </span>
+            </div>
+
+            {(transportOverview?.parking_locations || []).map((lot) => (
+              <div
+                key={lot.id}
+                className="space-y-2.5 rounded-lg border border-[#E3E6E1] bg-[#FAFAF7] p-3.5 text-xs"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <p className="font-semibold text-[#18221D]">{lot.zone_name}</p>
+                    <p className="text-[#526059]">
+                      {lot.occupied_spaces}/{lot.total_spaces} occupied ({lot.occupancy_percent}%) ·{' '}
+                      {lot.available_spaces} open
+                    </p>
+                  </div>
+                  <StatusPill
+                    label={lot.operating_status}
+                    tone={
+                      lot.operating_status === 'Open'
+                        ? 'optimal'
+                        : lot.operating_status === 'Filling Fast'
+                          ? 'moderate'
+                          : 'attention'
+                    }
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={!isAdminAuthorized || isMutating || lot.occupied_spaces === 0}
+                    onClick={() =>
+                      handleUpdateParking(
+                        lot.id,
+                        { occupied_spaces: Math.max(0, lot.occupied_spaces - 15) },
+                        `Simulated -15 cars in ${lot.zone_name}`
+                      )
+                    }
+                    className="inline-flex min-h-[36px] items-center gap-1 rounded-md border border-[#E3E6E1] bg-white px-2.5 py-1 font-medium text-[#18221D] hover:bg-[#F2F4F0] cursor-pointer disabled:opacity-45"
+                  >
+                    <Minus className="h-3.5 w-3.5" />
+                    15 Cars
+                  </button>
+                  <button
+                    type="button"
+                    disabled={
+                      !isAdminAuthorized ||
+                      isMutating ||
+                      lot.occupied_spaces >= lot.total_spaces
+                    }
+                    onClick={() =>
+                      handleUpdateParking(
+                        lot.id,
+                        { occupied_spaces: Math.min(lot.total_spaces, lot.occupied_spaces + 15) },
+                        `Simulated +15 cars in ${lot.zone_name}`
+                      )
+                    }
+                    className="inline-flex min-h-[36px] items-center gap-1 rounded-md border border-[#E3E6E1] bg-white px-2.5 py-1 font-medium text-[#18221D] hover:bg-[#F2F4F0] cursor-pointer disabled:opacity-45"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    15 Cars
+                  </button>
+                  <select
+                    aria-label={`Parking status for ${lot.zone_name}`}
+                    disabled={!isAdminAuthorized || isMutating}
+                    value={lot.operating_status}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      const patch = { operating_status: next };
+                      if (next === 'Open' && lot.occupied_spaces >= lot.total_spaces) {
+                        patch.occupied_spaces = Math.max(0, lot.total_spaces - 20);
+                      }
+                      handleUpdateParking(
+                        lot.id,
+                        patch,
+                        `Set ${lot.zone_name} status to ${next}`
+                      );
+                    }}
+                    className="min-h-[36px] rounded-md border border-[#D8DED9] bg-white px-2 py-1 font-medium text-[#18221D] disabled:opacity-45"
+                  >
+                    <option value="Open">Open</option>
+                    <option value="Filling Fast">Filling Fast</option>
+                    <option value="Full">Full</option>
+                    <option value="Closed">Closed</option>
+                  </select>
+                </div>
               </div>
             ))}
           </div>
