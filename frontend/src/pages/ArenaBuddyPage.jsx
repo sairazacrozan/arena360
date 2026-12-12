@@ -1,6 +1,5 @@
 import { useState } from 'react';
-import { Bot, Send, Sparkles, User } from 'lucide-react';
-import BackendPendingNotice from '../components/BackendPendingNotice';
+import { Bot, Info, Send, Sparkles, User } from 'lucide-react';
 import PageHeader from '../components/PageHeader';
 import VenueSelector from '../components/VenueSelector';
 import { useVenue } from '../hooks/useVenue';
@@ -26,14 +25,14 @@ export default function ArenaBuddyPage() {
     const canned = selectedVenue.buddy.cannedReplies[trimmed];
     const replyText =
       canned ||
-      `Milestone 1 UI Preview (${selectedVenue.name}): Live Gemini AI responses are not connected yet. Try a sample question for food delivery to ${selectedLocation.shortLabel}, attraction/gate queues, or shuttles.`;
+      `Preview mode (${selectedVenue.name}): Live AI replies aren't connected yet. Try one of the suggested questions to see how Arena Buddy helps with food delivery to ${selectedLocation.shortLabel}, entrances, and shuttles.`;
 
     setThreadsByVenue((prev) => ({
       ...prev,
       [selectedVenue.id]: [
         ...messages,
-        { id: `u-${Date.now()}`, sender: 'user', text: trimmed, time: 'Demo preview' },
-        { id: `b-${Date.now() + 1}`, sender: 'buddy', text: replyText, time: 'Demo preview' },
+        { id: `u-${Date.now()}`, sender: 'user', text: trimmed, time: 'Sample reply' },
+        { id: `b-${Date.now() + 1}`, sender: 'buddy', text: replyText, time: 'Sample reply' },
       ],
     }));
   };
@@ -49,15 +48,12 @@ export default function ArenaBuddyPage() {
     <div className="space-y-6">
       <PageHeader
         title="Arena Buddy"
-        subtitle={`Personal venue assistant for food, activities, queues, and transit at ${selectedVenue.name}.`}
+        subtitle={`Your personal guide for food, quickest entrances, activities, and rides at ${selectedVenue.name}.`}
       />
 
-      <div className="rounded-xl border border-[#E3E6E1] bg-white p-4">
-        <VenueSelector compact />
-      </div>
+      <VenueSelector compact />
 
       <div className="grid gap-6 lg:grid-cols-12">
-        {/* Conversation Panel */}
         <section className="flex flex-col rounded-xl border border-[#E3E6E1] bg-white lg:col-span-8">
           <div className="flex items-center justify-between border-b border-[#E3E6E1] px-5 py-3.5">
             <div className="flex items-center gap-2.5">
@@ -69,12 +65,12 @@ export default function ArenaBuddyPage() {
                   Arena Buddy · {selectedVenue.name}
                 </h2>
                 <p className="text-[11px] text-[#526059]">
-                  Active spot: {selectedLocation.shortLabel} ({selectedLocation.typeLabel})
+                  Your spot: {selectedLocation.shortLabel} ({selectedLocation.typeLabel})
                 </p>
               </div>
             </div>
-            <span className="rounded border border-[#E3E6E1] bg-[#FAFAF7] px-2 py-0.5 text-[11px] font-medium text-[#526059]">
-              Offline Preview
+            <span className="rounded-full border border-[#E3E6E1] bg-[#FAFAF7] px-2.5 py-0.5 text-[11px] font-medium text-[#526059]">
+              Sample Preview
             </span>
           </div>
 
@@ -126,38 +122,42 @@ export default function ArenaBuddyPage() {
           >
             <div className="flex gap-2">
               <label htmlFor="buddy-input" className="sr-only">
-                Ask Arena Buddy about food, activities, queues, or transport
+                Ask Arena Buddy a question
               </label>
               <input
                 id="buddy-input"
                 type="text"
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
-                placeholder={`Ask about ${selectedVenue.name} food, queues, or shuttles...`}
-                className="flex-1 rounded-lg border border-[#D8DED9] bg-white px-3.5 py-2 text-sm text-[#18221D] placeholder:text-[#76847D] focus:border-[#142D25] focus:outline-none"
+                placeholder={`Ask about ${selectedVenue.name} food, entrances, or shuttles...`}
+                className="min-h-[44px] flex-1 rounded-lg border border-[#D8DED9] bg-white px-3.5 py-2 text-sm text-[#18221D] placeholder:text-[#5B6862] focus:border-[#142D25] focus:outline-none"
               />
               <button
                 type="submit"
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#142D25] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1C3D32] cursor-pointer"
+                disabled={!draft.trim()}
+                className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold ${
+                  !draft.trim()
+                    ? 'border border-[#D8DED9] bg-[#F2F4F0] text-[#5B6862] cursor-not-allowed'
+                    : 'bg-[#142D25] text-white hover:bg-[#1C3D32] cursor-pointer'
+                }`}
               >
                 <Send className="h-3.5 w-3.5" strokeWidth={1.75} />
-                Preview
+                Send
               </button>
             </div>
           </form>
         </section>
 
-        {/* Suggested Prompts */}
         <aside className="space-y-4 lg:col-span-4">
           <div className="rounded-xl border border-[#E3E6E1] bg-white p-5">
             <div className="flex items-center gap-2">
               <Sparkles className="h-4 w-4 text-[#142D25]" strokeWidth={1.75} />
               <h2 className="font-display text-sm font-bold text-[#18221D]">
-                Suggested Questions
+                Try Asking
               </h2>
             </div>
             <p className="mt-1 text-xs text-[#526059]">
-              Covers SeatServe food, queues, activities, and transit for {selectedVenue.typeLabel.toLowerCase()} visitors.
+              Tap a question to preview how Arena Buddy helps during your visit.
             </p>
             <div className="mt-3 space-y-2">
               {selectedVenue.buddy.suggestions.map((prompt) => (
@@ -165,7 +165,7 @@ export default function ArenaBuddyPage() {
                   key={prompt}
                   type="button"
                   onClick={() => appendPreviewExchange(prompt)}
-                  className="w-full rounded-lg border border-[#E3E6E1] bg-[#FAFAF7] px-3 py-2 text-left text-xs font-medium text-[#18221D] transition-colors hover:border-[#142D25] hover:bg-[#F2F4F0] cursor-pointer"
+                  className="min-h-[44px] w-full rounded-lg border border-[#E3E6E1] bg-[#FAFAF7] px-3.5 py-2.5 text-left text-xs font-medium text-[#18221D] transition-colors hover:border-[#142D25] hover:bg-[#F2F4F0] cursor-pointer"
                 >
                   {prompt}
                 </button>
@@ -173,10 +173,12 @@ export default function ArenaBuddyPage() {
             </div>
           </div>
 
-          <BackendPendingNotice
-            title="Gemini AI orchestration pending (Milestone 2)"
-            description="In Milestone 2, Arena Buddy will combine FastAPI + Gemini AI with live SeatServe order status, queue times, and transit schedules."
-          />
+          <div className="flex items-start gap-2.5 rounded-xl border border-[#E3E6E1] bg-white p-4 text-xs text-[#526059]">
+            <Info className="mt-0.5 h-4 w-4 shrink-0 text-[#142D25]" strokeWidth={1.75} />
+            <p>
+              Preview mode: Arena Buddy uses sample answers here. Live AI assistance isn&apos;t connected yet.
+            </p>
+          </div>
         </aside>
       </div>
     </div>

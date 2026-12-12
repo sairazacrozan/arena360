@@ -8,20 +8,39 @@
   --color-lime-accent: #B9F34D;
   --color-offwhite: #FAFAF7;
   --color-charcoal: #18221D;
-  --color-muted: #526059;
+  --color-muted: #46534D;
   --color-border-soft: #E3E6E1;
   --color-surface-subtle: #F2F4F0;
 }
 
 @layer base {
-  html {
+  html, body {
     font-family: var(--font-sans);
     color: var(--color-charcoal);
     background-color: var(--color-offwhite);
+    overflow-x: hidden;
   }
 
   h1, h2, h3, h4, .font-display {
     font-family: var(--font-display);
     letter-spacing: -0.015em;
+  }
+
+  a:focus-visible,
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  [tabindex]:focus-visible {
+    outline: 2px solid #142D25;
+    outline-offset: 2px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }

@@ -2,46 +2,46 @@ import {
   Accessibility,
   ArrowRight,
   Bus,
-  CalendarClock,
   Compass,
   DoorOpen,
+  MapPin,
   MessageSquare,
+  Minus,
   ParkingCircle,
   Plus,
-  ShoppingBag,
   Sparkles,
   Ticket,
   Timer,
+  UtensilsCrossed,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import CountdownBadge from '../components/CountdownBadge';
 import DeliveryLocationSelector from '../components/DeliveryLocationSelector';
 import OrderTrackingPreview from '../components/OrderTrackingPreview';
+import SmartImage from '../components/SmartImage';
 import StatusPill from '../components/StatusPill';
 import TicketCard from '../components/TicketCard';
 import VenueSelector from '../components/VenueSelector';
 import { useVenue } from '../hooks/useVenue';
-import { formatCurrency } from '../utils/formatters';
+import {
+  formatCurrency,
+  getAccessibleEntrance,
+  getFriendlyQueueLabel,
+  getQueueTone,
+  getRecommendedEntrance,
+} from '../utils/formatters';
 
 export default function FanHomePage() {
   const {
     selectedVenue,
     selectedLocation,
-    selectedSchedule,
-    setSelectedScheduleId,
     cart,
     cartTotalCount,
     updateCartItem,
   } = useVenue();
 
-  const recommendedEntrance =
-    selectedVenue.accessPoints.find(
-      (a) => a.id === selectedVenue.gateFlow.recommendedEntranceId
-    ) || selectedVenue.accessPoints[0];
-  const accessibleEntrance =
-    selectedVenue.accessPoints.find(
-      (a) => a.id === selectedVenue.gateFlow.accessibleEntranceId
-    ) || recommendedEntrance;
+  const recommendedEntrance = getRecommendedEntrance(selectedVenue);
+  const accessibleEntrance = getAccessibleEntrance(selectedVenue);
   const primaryPass = selectedVenue.passes[0];
   const featuredItems = selectedVenue.menuItems.slice(0, 3);
   const totalEstimatedMinutesSaved =
@@ -49,276 +49,309 @@ export default function FanHomePage() {
 
   return (
     <div className="space-y-6">
-      {/* Header + Two Equally Prominent Primary Actions */}
-      <section
-        aria-label="Welcome and primary actions"
-        className="rounded-xl border border-[#142D25] bg-[#142D25] p-5 text-white sm:p-6"
-      >
-        <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
-          <div className="space-y-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="rounded bg-[#B9F34D] px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wide text-[#142D25]">
-                {selectedVenue.typeLabel} · {selectedVenue.name}
-              </span>
-              <span className="text-xs text-[#C6D5CE]">
-                Welcome, {selectedVenue.visitor.name}
-              </span>
-            </div>
-            <h1 className="font-display text-2xl font-extrabold tracking-tight sm:text-3xl">
-              Spend less time in queues and more time enjoying your day.
-            </h1>
-            <p className="max-w-2xl text-sm text-[#DCE6E1]">
-              {selectedVenue.eventTitle} · {selectedVenue.hoursDisplay}. Order straight to your{' '}
-              {selectedLocation.typeLabel.toLowerCase()} with <strong className="text-white">SeatServe</strong> or enter through the fastest lane with <strong className="text-white">GateFlow</strong>.
-            </p>
-          </div>
+      {/* Compact Venue Selector */}
+      <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+        <p className="text-sm text-[#46534D]">
+          Welcome, <strong className="font-semibold text-[#18221D]">{selectedVenue.visitor.name}</strong>
+        </p>
+        <VenueSelector compact />
+      </div>
 
-          <div className="flex flex-col gap-2.5 sm:flex-row lg:shrink-0">
-            <Link
-              to="/food"
-              className="inline-flex items-center justify-center gap-2 rounded-lg bg-[#B9F34D] px-5 py-3 text-sm font-bold text-[#142D25] hover:brightness-95"
-            >
-              <ShoppingBag className="h-4 w-4" strokeWidth={2} />
-              Order food{cartTotalCount > 0 ? ` (${cartTotalCount})` : ''}
-            </Link>
-            <Link
-              to="/gates"
-              className="inline-flex items-center justify-center gap-2 rounded-lg border border-[#3B6658] bg-[#1D3F34] px-5 py-3 text-sm font-bold text-white hover:bg-[#244D40]"
-            >
-              <DoorOpen className="h-4 w-4 text-[#B9F34D]" strokeWidth={2} />
-              Find the quickest entrance
-            </Link>
+      {/* Venue Hero with Two Primary Actions */}
+      <section
+        aria-label="Welcome and main actions"
+        className="overflow-hidden rounded-xl border border-[#E3E6E1] bg-[#142D25]"
+      >
+        <div className="relative">
+          <SmartImage
+            src={selectedVenue.heroImage}
+            alt={selectedVenue.heroAlt}
+            className="h-60 w-full object-cover sm:h-72"
+          />
+          <div className="absolute inset-0 flex flex-col justify-end bg-gradient-to-t from-[#142D25]/95 via-[#142D25]/65 to-[#142D25]/20 p-5 text-white sm:p-8">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-[#E5ECE8]">
+              <span className="rounded-full bg-[#B9F34D] px-3 py-0.5 font-bold text-[#142D25]">
+                {selectedVenue.name}
+              </span>
+              <span>{selectedVenue.city}</span>
+              <span aria-hidden="true">·</span>
+              <span>{selectedVenue.hoursDisplay}</span>
+            </div>
+
+            <h1 className="mt-2.5 font-display text-3xl font-extrabold tracking-tight sm:text-4xl">
+              More memories. Less waiting.
+            </h1>
+            <p className="mt-1.5 max-w-2xl text-sm text-[#E5ECE8] sm:text-base">
+              Get inside faster, enjoy your favourite food and make the most of every moment.
+            </p>
           </div>
         </div>
 
-        {/* Combined Estimated Time Saved Bar */}
-        <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#25473C] bg-[#19382E] px-4 py-2.5 text-xs">
-          <span className="inline-flex items-center gap-2 text-[#DCE6E1]">
-            <Timer className="h-4 w-4 text-[#B9F34D]" strokeWidth={1.75} />
-            Estimated combined queue time saved today:{' '}
-            <strong className="font-semibold text-white">
-              ~{totalEstimatedMinutesSaved} mins
-            </strong>{' '}
-            ({selectedVenue.timeSaved.minutesSaved}m SeatServe +{' '}
-            {selectedVenue.gateFlow.timeSavedMins}m GateFlow)
-          </span>
-          <span className="rounded bg-[#142D25] px-2 py-0.5 text-[10px] font-medium text-[#B9F34D]">
-            Simulated Demo Estimate
+        {/* Primary Action Bar — Large Touch Targets for One-Handed Mobile Use */}
+        <div className="flex flex-col gap-3 border-t border-[#25473C] bg-[#142D25] p-4 sm:flex-row sm:items-center sm:justify-between sm:px-8">
+          <div className="grid grid-cols-1 gap-2.5 sm:flex sm:flex-wrap sm:items-center">
+            <Link
+              to="/food"
+              className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-lg bg-[#B9F34D] px-5 py-3 text-sm font-bold text-[#142D25] hover:brightness-95"
+            >
+              <UtensilsCrossed className="h-4 w-4 shrink-0" strokeWidth={2} aria-hidden="true" />
+              <span>Order Food{cartTotalCount > 0 ? ` (${cartTotalCount})` : ''}</span>
+            </Link>
+            <Link
+              to="/gates"
+              className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-lg border border-[#3B6658] bg-[#1D3F34] px-5 py-3 text-sm font-bold text-white hover:bg-[#244D40]"
+            >
+              <DoorOpen className="h-4 w-4 shrink-0 text-[#B9F34D]" strokeWidth={2} aria-hidden="true" />
+              <span>Find My Entrance</span>
+            </Link>
+          </div>
+
+          <span className="inline-flex items-center gap-2 text-xs text-[#DCE6E1]">
+            <Timer className="h-4 w-4 shrink-0 text-[#B9F34D]" strokeWidth={2} aria-hidden="true" />
+            <span>
+              Est. <strong className="text-white">~{totalEstimatedMinutesSaved} mins</strong> saved today (Sample estimate)
+            </span>
           </span>
         </div>
       </section>
 
-      {/* Reusable Multi-Venue Selector */}
-      <div className="rounded-xl border border-[#E3E6E1] bg-white p-4">
-        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-[#526059]">
-            Select Venue Type & Profile (Demo)
-          </span>
-          <span className="text-[11px] text-[#526059]">
-            Stadium · Water Park · Amusement Park · Resort · Event Venue
-          </span>
-        </div>
-        <VenueSelector />
-      </div>
+      {/* Quick Access Row */}
+      <nav aria-label="Quick shortcuts" className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        {[
+          { to: '/food', label: 'Active Order', sub: 'Track progress', icon: UtensilsCrossed },
+          { to: '/tickets', label: 'My Passes', sub: 'Show entry pass', icon: Ticket },
+          { to: '/gates', label: 'Venue Map', sub: 'See entrances', icon: Compass },
+          { to: '/shuttle-parking', label: 'Transport', sub: 'Shuttle & car spot', icon: Bus },
+        ].map((item) => {
+          const Icon = item.icon;
+          return (
+            <Link
+              key={item.label}
+              to={item.to}
+              className="flex min-h-[64px] items-center gap-3 rounded-xl border border-[#E3E6E1] bg-white p-3.5 transition-colors hover:bg-[#F2F4F0]"
+            >
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[#F2F4F0] text-[#142D25]">
+                <Icon className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
+              </span>
+              <span className="min-w-0">
+                <span className="block truncate text-sm font-bold text-[#18221D]">
+                  {item.label}
+                </span>
+                <span className="block truncate text-xs text-[#46534D]">{item.sub}</span>
+              </span>
+            </Link>
+          );
+        })}
+      </nav>
 
-      {/* Twin Product Pillars: SeatServe & GateFlow */}
-      <div className="grid gap-6 lg:grid-cols-2">
-        {/* Pillar 1: SeatServe */}
+      {/* Two Equally Prominent Feature Cards: SeatServe & GateFlow */}
+      <div className="grid gap-5 lg:grid-cols-2">
+        {/* SeatServe */}
         <section
-          aria-label="SeatServe pillar"
-          className="flex flex-col justify-between rounded-xl border border-[#E3E6E1] bg-white p-5"
+          aria-label="SeatServe food delivery"
+          className="flex flex-col justify-between rounded-xl border border-[#E3E6E1] bg-white p-6"
         >
           <div className="space-y-4">
             <div className="flex items-start justify-between gap-3">
-              <div>
-                <span className="text-[11px] font-bold uppercase tracking-wider text-[#142D25]">
-                  Pillar 1 · SeatServe
-                </span>
-                <h2 className="mt-0.5 font-display text-xl font-bold text-[#18221D]">
-                  Location-Based Food Delivery
-                </h2>
+              <div className="flex items-center gap-3">
+                <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-[#F1FCE0] text-[#142D25]">
+                  <UtensilsCrossed className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
+                </div>
+                <div>
+                  <span className="text-xs font-semibold text-[#46534D]">SeatServe</span>
+                  <h2 className="font-display text-xl font-bold text-[#18221D]">
+                    Hungry? Stay where you are.
+                  </h2>
+                </div>
               </div>
-              <span className="rounded-md border border-[#B9F34D] bg-[#F1FCE0] px-2.5 py-1 text-xs font-semibold text-[#142D25]">
-                ~{selectedVenue.timeSaved.minutesSaved}m saved (Demo)
+              <span className="shrink-0 rounded-full border border-[#E3E6E1] bg-[#FAFAF7] px-2.5 py-1 text-xs font-medium text-[#142D25]">
+                ~{selectedVenue.timeSaved.minutesSaved}m saved
               </span>
             </div>
 
-            <DeliveryLocationSelector compact />
+            <p className="text-sm text-[#46534D]">
+              We&apos;ll bring your favourites straight to you.
+            </p>
 
-            <div className="space-y-1.5 border-t border-[#E3E6E1] pt-3">
-              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#526059]">
-                <CalendarClock className="h-3.5 w-3.5 text-[#142D25]" strokeWidth={1.75} />
-                Delivery Timing
-              </span>
-              <div className="flex flex-wrap gap-1.5">
-                {selectedVenue.scheduleWindows.map((win) => {
-                  const isActive = win.id === selectedSchedule.id;
-                  return (
-                    <button
-                      key={win.id}
-                      type="button"
-                      onClick={() => setSelectedScheduleId(win.id)}
-                      aria-pressed={isActive}
-                      className={`rounded-md border px-2.5 py-1 text-xs font-medium cursor-pointer ${
-                        isActive
-                          ? 'border-[#142D25] bg-[#142D25] text-white'
-                          : 'border-[#E3E6E1] bg-[#FAFAF7] text-[#35433D]'
-                      }`}
-                    >
-                      {win.label}
-                    </button>
-                  );
-                })}
-              </div>
+            <div className="rounded-xl border border-[#E3E6E1] bg-[#FAFAF7] p-4">
+              <DeliveryLocationSelector compact />
             </div>
           </div>
 
-          <div className="mt-5 flex items-center justify-between border-t border-[#E3E6E1] pt-4">
-            <span className="text-xs text-[#526059]">
-              {selectedVenue.vendors.length} kitchens open
+          <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-[#E3E6E1] pt-4">
+            <span className="text-xs text-[#46534D]">
+              Spot: <strong className="text-[#18221D]">{selectedLocation.shortLabel}</strong>
             </span>
             <Link
               to="/food"
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#142D25] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1C3D32]"
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-[#B9F34D] px-4 py-2.5 text-sm font-bold text-[#142D25] hover:brightness-95"
             >
-              Order food
-              <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.75} />
+              Explore menu
+              <ArrowRight className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
             </Link>
           </div>
         </section>
 
-        {/* Pillar 2: GateFlow */}
+        {/* GateFlow */}
         <section
-          aria-label="GateFlow pillar"
-          className="flex flex-col justify-between rounded-xl border border-[#E3E6E1] bg-white p-5"
+          aria-label="GateFlow quickest entrance"
+          className="flex flex-col justify-between rounded-xl border border-[#E3E6E1] bg-white p-6"
         >
           <div className="space-y-4">
             <div className="flex items-start justify-between gap-3">
-              <div>
-                <span className="text-[11px] font-bold uppercase tracking-wider text-[#142D25]">
-                  Pillar 2 · GateFlow
-                </span>
-                <h2 className="mt-0.5 font-display text-xl font-bold text-[#18221D]">
-                  Smart Entry & Queue Control
-                </h2>
+              <div className="flex items-center gap-3">
+                <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-[#F2F4F0] text-[#142D25]">
+                  <DoorOpen className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
+                </div>
+                <div>
+                  <span className="text-xs font-semibold text-[#46534D]">GateFlow</span>
+                  <h2 className="font-display text-xl font-bold text-[#18221D]">
+                    Your quickest way in.
+                  </h2>
+                </div>
               </div>
-              <span className="rounded-md border border-[#B9F34D] bg-[#F1FCE0] px-2.5 py-1 text-xs font-semibold text-[#142D25]">
-                ~{selectedVenue.gateFlow.timeSavedMins}m saved (Demo)
+              <span className="shrink-0 rounded-full border border-[#E3E6E1] bg-[#FAFAF7] px-2.5 py-1 text-xs font-medium text-[#142D25]">
+                ~{selectedVenue.gateFlow.timeSavedMins}m saved
               </span>
             </div>
 
+            <p className="text-sm text-[#46534D]">
+              Find the best entrance and avoid long queues.
+            </p>
+
             <div className="rounded-xl border border-[#E3E6E1] bg-[#FAFAF7] p-4">
-              <div className="flex items-start justify-between gap-2">
+              <div className="flex flex-wrap items-start justify-between gap-2">
                 <div>
-                  <span className="text-[11px] font-medium text-[#526059]">
-                    Recommended Eligible Entrance
-                  </span>
-                  <h3 className="font-display text-base font-bold text-[#18221D]">
+                  <p className="text-xs text-[#46534D]">Best open entrance for your pass</p>
+                  <p className="font-display text-base font-bold text-[#18221D]">
                     {recommendedEntrance.name}
-                  </h3>
+                  </p>
                 </div>
-                <StatusPill label={recommendedEntrance.status} tone="optimal" />
+                <StatusPill
+                  label={`${getFriendlyQueueLabel(recommendedEntrance.status)} · ${recommendedEntrance.waitMinutes}m`}
+                  tone={getQueueTone(recommendedEntrance.status)}
+                />
               </div>
 
-              <div className="mt-3 grid grid-cols-3 gap-2 rounded-lg border border-[#E3E6E1] bg-white p-2.5 text-center">
-                <div>
-                  <span className="block text-[10px] text-[#526059]">Est. Wait</span>
-                  <span className="font-display text-base font-bold text-[#142D25]">
-                    {recommendedEntrance.waitMinutes}m
-                  </span>
-                </div>
-                <div>
-                  <span className="block text-[10px] text-[#526059]">Counters</span>
-                  <span className="font-display text-xs font-bold text-[#18221D]">
-                    {recommendedEntrance.openCounters}
-                  </span>
-                </div>
-                <div>
-                  <span className="block text-[10px] text-[#526059]">Pass Check</span>
-                  <span className="font-display text-xs font-bold text-[#142D25]">
-                    Eligible
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            <div className="space-y-1.5 text-xs text-[#526059]">
-              <p className="flex items-start gap-1.5">
-                <Accessibility className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#142D25]" strokeWidth={1.75} />
-                <span>
-                  <strong className="text-[#18221D]">Accessible option:</strong>{' '}
-                  {accessibleEntrance.name} ({accessibleEntrance.waitMinutes}m wait)
+              <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1.5 text-xs text-[#46534D]">
+                <span className="inline-flex items-center gap-1">
+                  <MapPin className="h-3.5 w-3.5 text-[#142D25]" strokeWidth={1.75} aria-hidden="true" />
+                  {recommendedEntrance.detail}
                 </span>
-              </p>
-              <p>{selectedVenue.gateFlow.redistributionNotice}</p>
+                <span className="inline-flex items-center gap-1">
+                  <Accessibility className="h-3.5 w-3.5 text-[#142D25]" strokeWidth={1.75} aria-hidden="true" />
+                  Step-free: {accessibleEntrance.shortName}
+                </span>
+              </div>
             </div>
           </div>
 
-          <div className="mt-5 flex items-center justify-between border-t border-[#E3E6E1] pt-4">
-            <span className="text-xs text-[#526059]">
-              {selectedVenue.accessPoints.length} monitored entrances
+          <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-[#E3E6E1] pt-4">
+            <span className="text-xs text-[#46534D]">
+              {selectedVenue.accessPoints.length} entrances checked (Sample)
             </span>
             <Link
               to="/gates"
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#142D25] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1C3D32]"
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-[#142D25] px-4 py-2.5 text-sm font-bold text-white hover:bg-[#1C3D32]"
             >
-              Find the quickest entrance
-              <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.75} />
+              Find my entrance
+              <ArrowRight className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
             </Link>
           </div>
         </section>
       </div>
 
-      {/* Quick Food Picks + Order Tracking Preview */}
-      <section aria-label="Popular food picks" className="space-y-3">
-        <div className="flex items-center justify-between">
-          <h2 className="font-display text-lg font-bold text-[#18221D]">
-            Popular Menu Picks at {selectedVenue.name}
-          </h2>
+      {/* Popular Food Items with Photography */}
+      <section aria-label="Popular food items" className="space-y-4">
+        <div className="flex items-end justify-between gap-2">
+          <div>
+            <h2 className="font-display text-xl font-bold text-[#18221D]">
+              Popular at {selectedVenue.name}
+            </h2>
+            <p className="text-sm text-[#46534D]">
+              Freshly prepared and delivered to {selectedLocation.shortLabel}
+            </p>
+          </div>
           <Link
             to="/food"
-            className="inline-flex items-center gap-1 text-xs font-semibold text-[#142D25] hover:underline"
+            className="inline-flex min-h-[44px] items-center gap-1 text-sm font-semibold text-[#142D25] hover:underline"
           >
-            All menus & cart
-            <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.75} />
+            Full menu
+            <ArrowRight className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
           </Link>
         </div>
 
-        <div className="grid gap-4 md:grid-cols-3">
+        <div className="grid gap-5 md:grid-cols-3">
           {featuredItems.map((item) => {
             const qty = cart[item.id] || 0;
             return (
               <article
                 key={item.id}
-                className="flex flex-col justify-between rounded-xl border border-[#E3E6E1] bg-white p-4"
+                className="flex flex-col overflow-hidden rounded-xl border border-[#E3E6E1] bg-white"
               >
-                <div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="rounded border border-[#E3E6E1] bg-[#FAFAF7] px-2 py-0.5 text-[11px] font-medium text-[#526059]">
-                      {item.vendorName}
-                    </span>
+                <div className="relative h-44 w-full overflow-hidden bg-[#F2F4F0]">
+                  <SmartImage
+                    src={item.image}
+                    alt={item.name}
+                    className="h-full w-full object-cover"
+                  />
+                  <span className="absolute bottom-2.5 left-2.5 rounded-full bg-white/95 px-2.5 py-1 text-xs font-semibold text-[#18221D]">
+                    ~{item.prepTimeMins} min prep
+                  </span>
+                </div>
+
+                <div className="flex flex-1 flex-col justify-between p-4">
+                  <div>
+                    <div className="flex items-center justify-between gap-2 text-xs text-[#46534D]">
+                      <span className="font-medium">{item.vendorName}</span>
+                      <span>{item.dietary}</span>
+                    </div>
+                    <h3 className="mt-1 font-display text-base font-bold text-[#18221D]">
+                      {item.name}
+                    </h3>
+                    <p className="mt-1 text-xs leading-relaxed text-[#46534D]">
+                      {item.description}
+                    </p>
+                  </div>
+
+                  <div className="mt-4 flex items-center justify-between border-t border-[#E3E6E1] pt-3">
                     <span className="font-display text-base font-bold text-[#142D25]">
                       {formatCurrency(item.price)}
                     </span>
-                  </div>
-                  <h3 className="mt-2 font-display text-base font-bold text-[#18221D]">
-                    {item.name}
-                  </h3>
-                  <p className="mt-1 text-xs text-[#526059]">{item.description}</p>
-                </div>
 
-                <div className="mt-3 flex items-center justify-between border-t border-[#E3E6E1] pt-3">
-                  <span className="text-[11px] text-[#526059]">
-                    Prep ~{item.prepTimeMins}m · {item.dietary}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => updateCartItem(item.id, 1)}
-                    className="inline-flex items-center gap-1 rounded-lg bg-[#142D25] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#1C3D32] cursor-pointer"
-                  >
-                    <Plus className="h-3.5 w-3.5" strokeWidth={2} />
-                    {qty > 0 ? `In Cart (${qty})` : 'Add'}
-                  </button>
+                    {qty === 0 ? (
+                      <button
+                        type="button"
+                        onClick={() => updateCartItem(item.id, 1)}
+                        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-[#142D25] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1C3D32] cursor-pointer"
+                      >
+                        <Plus className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+                        Add
+                      </button>
+                    ) : (
+                      <div className="inline-flex items-center gap-2 rounded-lg border border-[#E3E6E1] bg-[#FAFAF7] p-1">
+                        <button
+                          type="button"
+                          aria-label={`Remove one ${item.name}`}
+                          onClick={() => updateCartItem(item.id, -1)}
+                          className="flex h-10 w-10 items-center justify-center rounded-md border border-[#E3E6E1] bg-white text-[#18221D] cursor-pointer"
+                        >
+                          <Minus className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+                        </button>
+                        <span className="min-w-[1.5rem] text-center text-sm font-bold">
+                          {qty}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label={`Add one ${item.name}`}
+                          onClick={() => updateCartItem(item.id, 1)}
+                          className="flex h-10 w-10 items-center justify-center rounded-md bg-[#142D25] text-white cursor-pointer"
+                        >
+                          <Plus className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 </div>
               </article>
             );
@@ -326,56 +359,56 @@ export default function FanHomePage() {
         </div>
       </section>
 
-      {/* Tracking + Arena Buddy */}
+      {/* Active Order Preview + Arena Buddy */}
       <div className="grid gap-6 lg:grid-cols-12">
         <div className="lg:col-span-7">
           <OrderTrackingPreview order={selectedVenue.sampleOrderTracking} />
         </div>
 
-        <section className="flex flex-col justify-between rounded-xl border border-[#E3E6E1] bg-[#F2F4F0] p-5 lg:col-span-5">
-          <div className="space-y-2.5">
-            <div className="flex items-center gap-2.5">
-              <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-[#142D25] text-[#B9F34D]">
-                <Sparkles className="h-5 w-5" strokeWidth={1.75} />
+        <section className="flex flex-col justify-between rounded-xl border border-[#E3E6E1] bg-white p-5 lg:col-span-5">
+          <div className="space-y-3">
+            <div className="flex items-center gap-3">
+              <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-[#142D25] text-[#B9F34D]">
+                <Sparkles className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
               </div>
               <div>
                 <h2 className="font-display text-base font-bold text-[#18221D]">
-                  Arena Buddy · Personal Assistant
+                  Arena Buddy
                 </h2>
-                <p className="text-xs text-[#526059]">
-                  Food, quickest entrances, activities & transit
+                <p className="text-xs text-[#46534D]">
+                  Your personal day-out helper
                 </p>
               </div>
             </div>
-            <p className="text-xs leading-relaxed text-[#35433D]">
-              Ask Arena Buddy for a step-free entrance, schedule SeatServe delivery, or check return shuttles.
+            <p className="text-sm leading-relaxed text-[#46534D]">
+              Ask about menus, quiet entrances, step-free routes, or when your shuttle leaves.
             </p>
           </div>
 
-          <div className="mt-4 flex items-center justify-between border-t border-[#D8DED9] pt-4">
-            <span className="text-[11px] text-[#526059]">UI Preview</span>
+          <div className="mt-4 flex items-center justify-between border-t border-[#E3E6E1] pt-4">
+            <span className="text-xs text-[#46534D]">Sample Q&amp;A preview</span>
             <Link
               to="/buddy"
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#142D25] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1C3D32]"
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-[#142D25] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1C3D32]"
             >
-              <MessageSquare className="h-3.5 w-3.5 text-[#B9F34D]" strokeWidth={1.75} />
-              Open Arena Buddy
+              <MessageSquare className="h-4 w-4 text-[#B9F34D]" strokeWidth={1.75} aria-hidden="true" />
+              Ask Arena Buddy
             </Link>
           </div>
         </section>
       </div>
 
-      {/* Supporting Pass, Countdown & Transit */}
-      <div className="grid gap-4 lg:grid-cols-12">
+      {/* Supporting Passes, Schedule & Parking */}
+      <div className="grid gap-5 lg:grid-cols-12">
         <div className="lg:col-span-6">
           <TicketCard pass={primaryPass} compact />
           <div className="mt-2 flex justify-end">
             <Link
               to="/tickets"
-              className="inline-flex items-center gap-1 text-xs font-medium text-[#142D25] hover:underline"
+              className="inline-flex min-h-[44px] items-center gap-1.5 text-sm font-medium text-[#142D25] hover:underline"
             >
-              <Ticket className="h-3.5 w-3.5" strokeWidth={1.75} />
-              Open {selectedVenue.terminology.passesNavLabel}
+              <Ticket className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+              View my passes
             </Link>
           </div>
         </div>
@@ -383,9 +416,9 @@ export default function FanHomePage() {
         <div className="flex flex-col justify-between rounded-xl border border-[#E3E6E1] bg-white p-5 lg:col-span-3">
           <div className="space-y-3">
             <div className="flex items-center gap-2">
-              <Compass className="h-4 w-4 text-[#142D25]" strokeWidth={1.75} />
+              <Compass className="h-4 w-4 text-[#142D25]" strokeWidth={1.75} aria-hidden="true" />
               <h3 className="font-display text-sm font-bold text-[#18221D]">
-                Schedule & Map
+                Today&apos;s Schedule
               </h3>
             </div>
             <CountdownBadge
@@ -393,39 +426,39 @@ export default function FanHomePage() {
               label={selectedVenue.countdownLabel}
               offsetMs={selectedVenue.countdownOffsetMs}
             />
-            <p className="text-xs text-[#526059]">{selectedVenue.hoursDisplay}</p>
+            <p className="text-xs text-[#46534D]">{selectedVenue.hoursDisplay}</p>
           </div>
           <Link
             to="/gates"
-            className="mt-4 inline-flex items-center gap-1 text-xs font-medium text-[#142D25] hover:underline"
+            className="mt-4 inline-flex min-h-[44px] items-center gap-1 text-sm font-medium text-[#142D25] hover:underline"
           >
-            Open interactive map
-            <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.75} />
+            View venue map
+            <ArrowRight className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
           </Link>
         </div>
 
         <div className="flex flex-col justify-between rounded-xl border border-[#E3E6E1] bg-white p-5 lg:col-span-3">
           <div className="space-y-3">
             <div className="flex items-center gap-2">
-              <Bus className="h-4 w-4 text-[#142D25]" strokeWidth={1.75} />
+              <Bus className="h-4 w-4 text-[#142D25]" strokeWidth={1.75} aria-hidden="true" />
               <h3 className="font-display text-sm font-bold text-[#18221D]">
-                Shuttle & Parking
+                Shuttle &amp; Parking
               </h3>
             </div>
             <div className="rounded-lg border border-[#E3E6E1] bg-[#FAFAF7] p-3 text-xs">
               <p className="flex items-center gap-1.5 font-semibold text-[#18221D]">
-                <ParkingCircle className="h-3.5 w-3.5 text-[#142D25]" strokeWidth={1.75} />
-                Vehicle Pin (Demo)
+                <ParkingCircle className="h-4 w-4 text-[#142D25]" strokeWidth={1.75} aria-hidden="true" />
+                Saved parking spot
               </p>
-              <p className="mt-1 text-[#526059]">{selectedVenue.visitor.parkingPin}</p>
+              <p className="mt-1 text-[#46534D]">{selectedVenue.visitor.parkingPin}</p>
             </div>
           </div>
           <Link
             to="/shuttle-parking"
-            className="mt-4 inline-flex items-center gap-1 text-xs font-medium text-[#142D25] hover:underline"
+            className="mt-4 inline-flex min-h-[44px] items-center gap-1 text-sm font-medium text-[#142D25] hover:underline"
           >
-            View shuttle & parking
-            <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.75} />
+            Manage shuttle &amp; parking
+            <ArrowRight className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
           </Link>
         </div>
       </div>

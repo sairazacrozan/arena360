@@ -14,9 +14,9 @@ export default function VenueSelector({ compact = false }) {
 
   return (
     <div
-      className={compact ? 'flex flex-wrap items-center gap-1.5' : 'flex flex-wrap items-center gap-2'}
+      className="flex flex-wrap items-center gap-2"
       role="group"
-      aria-label="Select venue demonstration profile"
+      aria-label="Choose a venue"
     >
       {venues.map((venue) => {
         const Icon = TYPE_ICONS[venue.type] || Building2;
@@ -27,26 +27,27 @@ export default function VenueSelector({ compact = false }) {
             type="button"
             onClick={() => setSelectedVenueId(venue.id)}
             aria-pressed={active}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+            className={`inline-flex min-h-[44px] items-center gap-2 rounded-full border px-3.5 py-2 text-xs font-medium transition-colors cursor-pointer sm:text-sm ${
               active
                 ? 'border-[#142D25] bg-[#142D25] text-white'
-                : 'border-[#E3E6E1] bg-white text-[#35433D] hover:bg-[#F2F4F0]'
+                : 'border-[#E3E6E1] bg-white text-[#18221D] hover:bg-[#F2F4F0]'
             }`}
           >
             <Icon
-              className={`h-3.5 w-3.5 ${active ? 'text-[#B9F34D]' : 'text-[#526059]'}`}
+              className={`h-4 w-4 shrink-0 ${active ? 'text-[#B9F34D]' : 'text-[#46534D]'}`}
               strokeWidth={1.75}
+              aria-hidden="true"
             />
             <span>{venue.name}</span>
-            <span
-              className={`rounded px-1.5 py-0.5 text-[10px] ${
-                active
-                  ? 'bg-[#1F4237] text-[#B9F34D]'
-                  : 'bg-[#F2F4F0] text-[#526059]'
-              }`}
-            >
-              {venue.typeLabel}
-            </span>
+            {!compact ? (
+              <span
+                className={`text-xs ${
+                  active ? 'text-[#C6D5CE]' : 'text-[#46534D]'
+                }`}
+              >
+                · {venue.typeLabel}
+              </span>
+            ) : null}
           </button>
         );
       })}
