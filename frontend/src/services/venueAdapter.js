@@ -71,6 +71,8 @@ export function mergeBackendVenue({
       price: Number(item.price_inr),
       prepTimeMins: item.prep_time_mins,
       dietary: item.dietary_label,
+      stockQuantity: item.stock_quantity ?? 40,
+      isAvailable: item.is_available !== false,
       image: FOOD_IMAGES_BY_KEY[item.image_key] || foodBowlWrapImg,
       description: item.description,
     }))

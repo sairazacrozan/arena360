@@ -38,15 +38,23 @@ function buildStarterPrompts(venueType) {
     'Find a shuttle with two available seats.',
     'Plan my visit with minimum waiting time.',
     'Which entrance is wheelchair accessible?',
-    'Where should I park?',
+    'What bag size is allowed inside?',
+    'Where did I park my car?',
+    'Check concession item availability.',
     `Can I get food delivered to my ${spotLabel}?`,
   ];
 }
 
 function getProgressMessageForQuery(text) {
   const lower = String(text || '').toLowerCase();
-  if (lower.includes('food') || lower.includes('veg') || lower.includes('menu') || lower.includes('order')) {
-    return 'Looking through venue menus and orders...';
+  if (lower.includes('bag') || lower.includes('prohibited') || lower.includes('security')) {
+    return 'Checking demonstration pre-entry bag & security rules...';
+  }
+  if (lower.includes('car') || lower.includes('pin')) {
+    return 'Checking your saved parking pin for this venue...';
+  }
+  if (lower.includes('food') || lower.includes('veg') || lower.includes('menu') || lower.includes('order') || lower.includes('stock')) {
+    return 'Looking through venue menus and live stock...';
   }
   if (lower.includes('gate') || lower.includes('entrance') || lower.includes('wait') || lower.includes('accessible')) {
     return 'Checking available entrances and queue estimates...';

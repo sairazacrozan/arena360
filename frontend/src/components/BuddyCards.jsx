@@ -207,12 +207,34 @@ export function BuddyRecommendationCard({ card }) {
               );
             }
 
+            if (card.card_type === 'concession_stock') {
+              return (
+                <div
+                  key={item.menu_item_id || idx}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E6EAE4] bg-[#FAFAF7] px-3 py-2 text-xs"
+                >
+                  <div>
+                    <span className="font-semibold text-[#18221D]">{item.name}</span>
+                    <span className="ml-1.5 text-[11px] text-[#526059]">
+                      · {item.vendor_name}
+                    </span>
+                  </div>
+                  <span className="font-semibold text-[#142D25]">
+                    {formatCurrency(item.price_inr)} ·{' '}
+                    {item.in_stock ? `${item.stock_quantity} left` : 'Unavailable'}
+                  </span>
+                </div>
+              );
+            }
+
             return (
               <div
                 key={`step-${idx}`}
                 className="rounded-lg border border-[#E6EAE4] bg-[#FAFAF7] px-3 py-2 text-xs"
               >
-                <span className="font-semibold text-[#142D25]">{item.step}: </span>
+                <span className="font-semibold text-[#142D25]">
+                  {item.label || item.step}:{' '}
+                </span>
                 <span className="text-[#46534D]">{item.detail}</span>
               </div>
             );

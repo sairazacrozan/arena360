@@ -266,6 +266,8 @@ export default function VendorOperationsPage() {
   const [actionError, setActionError] = useState('');
   const [busyOrderId, setBusyOrderId] = useState('');
   const [selectedRunnerByOrder, setSelectedRunnerByOrder] = useState({});
+  const [vendorMenuItems, setVendorMenuItems] = useState([]);
+  const [busyMenuItemId, setBusyMenuItemId] = useState('');
 
   const activeVendorId = useMemo(() => {
     if (user?.role === 'vendor' && user?.vendor_id) {
@@ -290,12 +292,12 @@ export default function VendorOperationsPage() {
       }
       setErrorMessage('');
       try {
-        const response = await apiClient.listVendorOrders(
-          activeVendorId,
-          statusFilter,
-          accessToken
-        );
+        const [response, menuResp] = await Promise.all([
+          apiClient.listVendorOrders(activeVendorId, statusFilter, accessToken),
+          apiClient.getVendorMenuManage(activeVendorId, accessToken),
+        ]);
         setOrdersData(response);
+        setVendorMenuItems(menuResp?.items || []);
       } catch (err) {
         if (err?.status === 401) {
           handleUnauthorized();
@@ -382,6 +384,24 @@ export default function VendorOperationsPage() {
     setSelectedRunnerByOrder((prev) => ({ ...prev, [orderId]: runnerId }));
   };
 
+  const handleUpdateMenuItem = async (itemId, payload) => {
+    if (!accessToken || !activeVendorId || busyMenuItemId) return;
+    setBusyMenuItemId(itemId);
+    setActionError('');
+    try {
+      await apiClient.updateVendorMenuItem(activeVendorId, itemId, payload, accessToken);
+      await loadVendorOrders({ silent: true });
+    } catch (err) {
+      if (err?.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+      setActionError(err?.message || 'Failed to update menu stock.');
+    } finally {
+      setBusyMenuItemId('');
+    }
+  };
+
   const immediateOrders = ordersData?.immediate_orders || [];
   const scheduledOrders = ordersData?.scheduled_orders || [];
 
@@ -425,12 +445,25 @@ export default function VendorOperationsPage() {
       <PageHeader
         title="Vendor Kitchen Board"
         subtitle="Manage incoming and scheduled SeatServe orders, kitchen preparation, and runner handoff."
-        action={<VenueSelector compact />}
+        action={
+          <button
+            type="button"
+            disabled={isLoadingOrders || !activeVendorId}
+            onClick={loadVendorOrders}
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-[#D5DDD6] bg-white px-3.5 py-2 text-sm font-semibold text-[#18221D] transition hover:bg-[#FAFAF7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#142D25] cursor-pointer disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            <RefreshCw
+              className={`h-4 w-4 ${isLoadingOrders ? 'animate-spin' : ''}`}
+              aria-hidden="true"
+            />
+            Refresh
+          </button>
+        }
       />
 
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E3E6E1] bg-white p-4">
+      <div className="flex flex-col gap-4 rounded-xl border border-[#E3E6E1] bg-white p-4 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex flex-wrap items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-[#142D25] text-[#B9F34D]">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[#142D25] text-[#B9F34D]">
             <Store className="h-5 w-5" aria-hidden="true" />
           </div>
           <div>
@@ -445,7 +478,7 @@ export default function VendorOperationsPage() {
               value={activeVendorId}
               disabled={isLoadingVenue || vendors.length === 0 || user?.role === 'vendor'}
               onChange={(e) => setSelectedVendorId(e.target.value)}
-              className="mt-1 min-h-[44px] rounded-lg border border-[#D5DDD6] bg-[#FAFAF7] px-3 py-1.5 text-sm font-semibold text-[#18221D] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#142D25]"
+              className="mt-1 min-h-[44px] w-full rounded-lg border border-[#D5DDD6] bg-[#FAFAF7] px-3 py-1.5 text-sm font-semibold text-[#18221D] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#142D25] sm:w-auto"
             >
               {vendors.map((vendor) => (
                 <option key={vendor.id} value={vendor.id}>
@@ -456,24 +489,13 @@ export default function VendorOperationsPage() {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-3">
+          <VenueSelector compact />
           {activeVendor ? (
             <span className="rounded-lg border border-[#E3E6E1] bg-[#FAFAF7] px-3 py-2 text-xs font-medium text-[#46534D]">
               Avg prep {activeVendor.avgPrepMins} mins · Demo workspace
             </span>
           ) : null}
-          <button
-            type="button"
-            disabled={isLoadingOrders || !activeVendorId}
-            onClick={loadVendorOrders}
-            className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-[#D5DDD6] bg-white px-3.5 py-2 text-sm font-semibold text-[#18221D] transition hover:bg-[#FAFAF7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#142D25] disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            <RefreshCw
-              className={`h-4 w-4 ${isLoadingOrders ? 'animate-spin' : ''}`}
-              aria-hidden="true"
-            />
-            Refresh
-          </button>
         </div>
       </div>
 
@@ -622,6 +644,91 @@ export default function VendorOperationsPage() {
             )}
           </section>
         </div>
+      ) : null}
+
+      {/* Concession Stock & Menu Availability Management */}
+      {vendorMenuItems.length > 0 ? (
+        <section
+          aria-labelledby="vendor-stock-heading"
+          className="space-y-4 rounded-xl border border-[#E3E6E1] bg-white p-5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 id="vendor-stock-heading" className="font-display text-base font-bold text-[#18221D]">
+                Concession Stock &amp; Menu Availability
+              </h2>
+              <p className="text-xs text-[#526059]">
+                Updates PostgreSQL stock atomically, invalidates Redis cache, and notifies visitors live.
+              </p>
+            </div>
+            <span className="rounded border border-[#E3E6E1] bg-[#FAFAF7] px-2.5 py-1 text-xs font-medium text-[#46534D]">
+              {vendorMenuItems.length} items
+            </span>
+          </div>
+
+          <div className="grid gap-3 md:grid-cols-2">
+            {vendorMenuItems.map((item) => {
+              const itemBusy = busyMenuItemId === item.id;
+              return (
+                <div
+                  key={item.id}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#E3E6E1] bg-[#FAFAF7] p-3.5 text-xs"
+                >
+                  <div>
+                    <p className="font-semibold text-[#18221D]">{item.name}</p>
+                    <p className="mt-0.5 text-[#46534D]">
+                      {formatCurrency(item.price_inr)} · Stock: <strong>{item.stock_quantity}</strong> ·{' '}
+                      {item.is_available && item.stock_quantity > 0 ? 'Available' : 'Unavailable'}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={itemBusy || item.stock_quantity <= 0}
+                      onClick={() =>
+                        handleUpdateMenuItem(item.id, {
+                          stock_quantity: Math.max(0, item.stock_quantity - 5),
+                        })
+                      }
+                      className="min-h-[36px] rounded border border-[#D8DED9] bg-white px-2.5 py-1 font-semibold text-[#18221D] hover:bg-[#F2F4F0] cursor-pointer disabled:opacity-45"
+                    >
+                      -5 Stock
+                    </button>
+                    <button
+                      type="button"
+                      disabled={itemBusy}
+                      onClick={() =>
+                        handleUpdateMenuItem(item.id, {
+                          stock_quantity: item.stock_quantity + 5,
+                          is_available: true,
+                        })
+                      }
+                      className="min-h-[36px] rounded border border-[#D8DED9] bg-white px-2.5 py-1 font-semibold text-[#18221D] hover:bg-[#F2F4F0] cursor-pointer disabled:opacity-45"
+                    >
+                      +5 Stock
+                    </button>
+                    <button
+                      type="button"
+                      disabled={itemBusy}
+                      onClick={() =>
+                        handleUpdateMenuItem(item.id, {
+                          is_available: !item.is_available,
+                        })
+                      }
+                      className={`min-h-[36px] rounded px-2.5 py-1 font-semibold cursor-pointer disabled:opacity-45 ${
+                        item.is_available
+                          ? 'border border-[#E8C5BA] bg-[#FDF3F0] text-[#7A2A18]'
+                          : 'bg-[#142D25] text-white'
+                      }`}
+                    >
+                      {item.is_available ? 'Pause Item' : 'Resume Item'}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
       ) : null}
     </div>
   );

@@ -17,6 +17,9 @@ from app.models import (
 )
 from app.schemas.tickets import (
     DemoPassRequest,
+    GateThroughputBucketSchema,
+    GateThroughputGateSchema,
+    GateThroughputResponse,
     TicketDetailSchema,
     TicketQrResponse,
     TicketValidateRequest,
@@ -25,6 +28,8 @@ from app.schemas.tickets import (
 )
 from app.security import LOCAL_DEV_ENVIRONMENTS, AuthenticatedUser, generate_opaque_token
 from app.services import realtime_service, redis_service
+
+IST = timezone(timedelta(hours=5, minutes=30))
 
 
 def evaluate_ticket_validity(
@@ -169,6 +174,7 @@ def issue_demo_pass_for_visitor(
     db: Session,
     payload: DemoPassRequest,
     actor: AuthenticatedUser,
+    client_ip: str = "unknown",
 ) -> tuple[TicketDetailSchema, bool]:
     settings = get_settings()
     if settings.environment.lower() not in LOCAL_DEV_ENVIRONMENTS or not settings.enable_demo_mutations:
@@ -190,6 +196,34 @@ def issue_demo_pass_for_visitor(
             detail=f"Venue '{payload.venue_id}' was not found.",
         )
 
+    allowed, _remaining, retry_after = redis_service.sync_check_ticket_issuance_limit(
+        actor.user_id, client_ip
+    )
+    if not allowed:
+        realtime_service.sync_emit_event(
+            event_type="ticket.issuance_rate_limited",
+            venue_id=venue.id,
+            entity_id=actor.user_id,
+            entity_type="ticket_issuance",
+            source="ticket_anti_abuse",
+            ws_payload={},
+            mongo_metadata={
+                "venue_id": venue.id,
+                "actor_id": actor.actor_id,
+                "retry_after_seconds": retry_after,
+                "reason": "issuance_rate_limit_exceeded",
+            },
+            broadcast_ws=False,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=(
+                f"You have requested several passes in a short period. "
+                f"Please wait {retry_after} seconds before requesting another demonstration pass."
+            ),
+            headers={"Retry-After": str(retry_after)},
+        )
+
     now_utc = _utc_now()
     existing_candidates = list(
         db.scalars(
@@ -199,6 +233,7 @@ def issue_demo_pass_for_visitor(
                 Ticket.venue_id == venue.id,
             )
             .order_by(Ticket.created_at.desc(), Ticket.id.asc())
+            .with_for_update()
         )
     )
     existing = next(
@@ -206,6 +241,21 @@ def issue_demo_pass_for_visitor(
         None,
     )
     if existing is not None:
+        realtime_service.sync_emit_event(
+            event_type="ticket.duplicate_issuance_blocked",
+            venue_id=venue.id,
+            entity_id=existing.id,
+            entity_type="ticket_issuance",
+            source="ticket_anti_abuse",
+            ws_payload={},
+            mongo_metadata={
+                "venue_id": venue.id,
+                "ticket_id": existing.id,
+                "pass_code": existing.pass_code,
+                "reason": "duplicate_active_demo_pass_prevented",
+            },
+            broadcast_ws=False,
+        )
         return _serialize_ticket(db, existing), False
 
     venue_prefix = "".join(ch for ch in venue.id.upper() if ch.isalpha())[:3] or "VNU"
@@ -356,22 +406,28 @@ def validate_ticket_entry(
     actor: AuthenticatedUser,
 ) -> TicketValidateResponse:
     result = _validate_ticket_entry_core(db, payload, actor)
+    sanitized_payload = {
+        "ticket_id": result.ticket_id,
+        "pass_code": result.pass_code,
+        "gate_id": result.gate_id,
+        "gate_name": result.gate_name,
+        "outcome": result.outcome,
+        "valid": result.valid,
+        "entry_status": result.entry_status,
+        "validated_at": result.validated_at.isoformat() if result.validated_at else None,
+    }
     realtime_service.sync_emit_event(
         event_type="ticket.validated",
         venue_id=payload.venue_id,
         entity_id=result.ticket_id or payload.gate_id,
         entity_type="ticket",
         source="ticket_validation",
-        ws_payload={},
+        ws_payload=sanitized_payload,
         mongo_metadata={
-            "ticket_id": result.ticket_id,
-            "pass_code": result.pass_code,
-            "gate_id": result.gate_id,
-            "outcome": result.outcome,
-            "valid": result.valid,
+            **sanitized_payload,
             "staff_actor_id": actor.actor_id,
         },
-        broadcast_ws=False,
+        broadcast_ws=True,
     )
     return result
 
@@ -618,3 +674,149 @@ def list_ticket_validations(
         )
     )
     return [TicketValidationLogSchema.model_validate(r) for r in rows]
+
+
+def get_venue_ticket_throughput(
+    db: Session,
+    venue_id: str,
+    actor: AuthenticatedUser,
+) -> GateThroughputResponse:
+    if actor.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only venue administrators can view gate-scan throughput metrics.",
+        )
+    if actor.venue_id != venue_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cross-venue throughput metrics access is not permitted.",
+        )
+
+    venue = db.scalar(select(Venue).where(Venue.id == venue_id))
+    if venue is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Venue '{venue_id}' was not found.",
+        )
+
+    gates = list(
+        db.scalars(
+            select(EntranceGate)
+            .where(EntranceGate.venue_id == venue_id)
+            .order_by(EntranceGate.id.asc())
+        )
+    )
+    gate_names = {g.id: g.short_name or g.name for g in gates}
+
+    logs = list(
+        db.scalars(
+            select(TicketValidationLog)
+            .where(TicketValidationLog.venue_id == venue_id)
+            .order_by(TicketValidationLog.validated_at.desc(), TicketValidationLog.id.desc())
+            .limit(500)
+        )
+    )
+
+    total_attempts = len(logs)
+    successful_admissions = sum(1 for r in logs if r.outcome == "valid")
+    duplicate_attempts = sum(1 for r in logs if r.outcome == "already_used")
+    expired_rejections = sum(1 for r in logs if r.outcome == "invalid_or_expired")
+    wrong_gate_rejections = sum(1 for r in logs if r.outcome == "wrong_gate")
+    rejected_scans = total_attempts - successful_admissions
+
+    now_utc = _utc_now()
+    window_start = now_utc - timedelta(minutes=15)
+    recent_admissions = sum(
+        1 for r in logs if r.outcome == "valid" and _as_utc(r.validated_at) >= window_start
+    )
+    admissions_per_minute = round(recent_admissions / 15.0, 2)
+
+    # Per-gate breakdown
+    per_gate_counts: dict[str, dict[str, int]] = {
+        g.id: {
+            "total": 0,
+            "valid": 0,
+            "rejected": 0,
+            "duplicate": 0,
+            "expired": 0,
+            "wrong_gate": 0,
+        }
+        for g in gates
+    }
+    bucket_counts: dict[str, dict[str, int]] = {}
+
+    for row in logs:
+        stats = per_gate_counts.setdefault(
+            row.gate_id,
+            {"total": 0, "valid": 0, "rejected": 0, "duplicate": 0, "expired": 0, "wrong_gate": 0},
+        )
+        stats["total"] += 1
+        if row.outcome == "valid":
+            stats["valid"] += 1
+        else:
+            stats["rejected"] += 1
+            if row.outcome == "already_used":
+                stats["duplicate"] += 1
+            elif row.outcome == "invalid_or_expired":
+                stats["expired"] += 1
+            elif row.outcome == "wrong_gate":
+                stats["wrong_gate"] += 1
+
+        ts_ist = _as_utc(row.validated_at).astimezone(IST)
+        minute_key = ts_ist.strftime("%Y-%m-%d %H:%M")
+        b = bucket_counts.setdefault(
+            minute_key,
+            {"label": ts_ist.strftime("%H:%M"), "admissions": 0, "rejections": 0, "total": 0},
+        )
+        b["total"] += 1
+        if row.outcome == "valid":
+            b["admissions"] += 1
+        else:
+            b["rejections"] += 1
+
+    peak_admissions_per_minute = max(
+        (b["admissions"] for b in bucket_counts.values()),
+        default=0,
+    )
+
+    ordered_keys = sorted(bucket_counts.keys())[-10:]
+    minute_buckets = [
+        GateThroughputBucketSchema(
+            minute_label=bucket_counts[k]["label"],
+            admissions=bucket_counts[k]["admissions"],
+            rejections=bucket_counts[k]["rejections"],
+            total=bucket_counts[k]["total"],
+        )
+        for k in ordered_keys
+    ]
+
+    per_gate_breakdown = [
+        GateThroughputGateSchema(
+            gate_id=gid,
+            gate_name=gate_names.get(gid, gid),
+            total_attempts=c["total"],
+            successful_admissions=c["valid"],
+            rejected_scans=c["rejected"],
+            duplicate_attempts=c["duplicate"],
+            expired_rejections=c["expired"],
+            wrong_gate_rejections=c["wrong_gate"],
+        )
+        for gid, c in per_gate_counts.items()
+    ]
+
+    return GateThroughputResponse(
+        venue_id=venue.id,
+        venue_name=venue.name,
+        total_attempts=total_attempts,
+        successful_admissions=successful_admissions,
+        rejected_scans=rejected_scans,
+        duplicate_attempts=duplicate_attempts,
+        expired_rejections=expired_rejections,
+        wrong_gate_rejections=wrong_gate_rejections,
+        admissions_per_minute=admissions_per_minute,
+        peak_admissions_per_minute=peak_admissions_per_minute,
+        per_gate_breakdown=per_gate_breakdown,
+        minute_buckets=minute_buckets,
+        recent_validations=[TicketValidationLogSchema.model_validate(r) for r in logs[:20]],
+        generated_at=now_utc,
+    )

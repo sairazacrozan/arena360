@@ -24,6 +24,7 @@ _backoff_until: float = 0.0
 _last_error: str | None = None
 _in_memory_ws_tickets: dict[str, tuple[float, dict[str, Any]]] = {}
 _buddy_rate_fallback: dict[str, list[float]] = {}
+_ticket_issue_rate_fallback: dict[str, list[float]] = {}
 
 
 def set_redis_client_for_tests(client: Any | None) -> None:
@@ -42,6 +43,12 @@ def reset_redis_state() -> None:
     _last_error = None
     _in_memory_ws_tickets.clear()
     _buddy_rate_fallback.clear()
+    _ticket_issue_rate_fallback.clear()
+
+
+def reset_ticket_issuance_rate_limiter() -> None:
+    """Clear local fallback ticket issuance rate-limit buckets."""
+    _ticket_issue_rate_fallback.clear()
 
 
 def namespaced_key(key: str) -> str:
@@ -230,9 +237,13 @@ async def delete_keys(*keys: str) -> int:
         return 0
 
 
-async def invalidate_venue_caches(venue_id: str) -> None:
-    """Invalidate public venue and GateFlow cache keys for a venue."""
-    await delete_keys(
+def concession_menu_cache_key(venue_id: str, vendor_id: str) -> str:
+    return f"concessions:{venue_id}:vendor:{vendor_id}:menu"
+
+
+async def invalidate_venue_caches(venue_id: str, vendor_ids: list[str] | None = None) -> None:
+    """Invalidate public venue, GateFlow, and optional concession cache keys for a venue."""
+    keys = [
         "venues:list",
         f"venues:{venue_id}:detail",
         f"venues:{venue_id}:gates",
@@ -241,7 +252,20 @@ async def invalidate_venue_caches(venue_id: str) -> None:
         f"gateflow:{venue_id}:public",
         f"gateflow:{venue_id}:alerts:active",
         f"gateflow:{venue_id}:alerts:all",
-    )
+    ]
+    for vid in vendor_ids or []:
+        keys.append(f"vendors:{vid}:menu")
+        keys.append(concession_menu_cache_key(venue_id, vid))
+    await delete_keys(*keys)
+
+
+async def invalidate_concession_caches(venue_id: str, vendor_ids: list[str]) -> None:
+    """Invalidate venue-scoped and vendor-scoped concession availability cache entries."""
+    keys = [f"venues:{venue_id}:vendors"]
+    for vid in vendor_ids:
+        keys.append(f"vendors:{vid}:menu")
+        keys.append(concession_menu_cache_key(venue_id, vid))
+    await delete_keys(*keys)
 
 
 async def check_login_rate_limit(rate_key: str) -> bool | None:
@@ -362,9 +386,98 @@ def sync_set_json(key: str, value: Any, ttl_seconds: int) -> bool:
     return bool(ok and result)
 
 
-def sync_invalidate_venue_caches(venue_id: str) -> None:
+def sync_invalidate_venue_caches(venue_id: str, vendor_ids: list[str] | None = None) -> None:
     settings = get_settings()
-    run_coro_sync(invalidate_venue_caches(venue_id), timeout=settings.redis_timeout_seconds)
+    run_coro_sync(
+        invalidate_venue_caches(venue_id, vendor_ids=vendor_ids),
+        timeout=settings.redis_timeout_seconds,
+    )
+
+
+def sync_invalidate_concession_caches(venue_id: str, vendor_ids: list[str]) -> None:
+    settings = get_settings()
+    run_coro_sync(
+        invalidate_concession_caches(venue_id, vendor_ids),
+        timeout=settings.redis_timeout_seconds,
+    )
+
+
+async def check_and_increment_ticket_issuance_limit(
+    user_id: str,
+    client_ip: str = "unknown",
+) -> tuple[bool, int, int]:
+    """Enforce per-user and per-IP ticket issuance rate limits in Redis with memory fallback."""
+    settings = get_settings()
+    user_limit = max(1, int(settings.ticket_issuance_rate_limit_requests))
+    ip_limit = max(user_limit * 2, user_limit + 4)
+    window = max(10, int(settings.ticket_issuance_rate_limit_window_seconds))
+    user_hash = _hash_identifier(user_id)
+    ip_hash = _hash_identifier(client_ip or "unknown")
+
+    if _is_configured() and not _in_backoff():
+        user_key = namespaced_key(f"ratelimit:ticket_issue:user:{user_hash}")
+        ip_key = namespaced_key(f"ratelimit:ticket_issue:ip:{ip_hash}")
+        try:
+            client = await _get_client()
+            if client is not None:
+                user_count = int(
+                    await asyncio.wait_for(client.incr(user_key), timeout=settings.redis_timeout_seconds)
+                )
+                if user_count == 1:
+                    await asyncio.wait_for(client.expire(user_key, window), timeout=settings.redis_timeout_seconds)
+                ip_count = int(
+                    await asyncio.wait_for(client.incr(ip_key), timeout=settings.redis_timeout_seconds)
+                )
+                if ip_count == 1:
+                    await asyncio.wait_for(client.expire(ip_key, window), timeout=settings.redis_timeout_seconds)
+                _mark_healthy()
+                allowed = (user_count <= user_limit) and (ip_count <= ip_limit)
+                remaining = max(0, user_limit - user_count)
+                return allowed, remaining, (0 if allowed else window)
+        except Exception as exc:
+            _mark_failure(exc)
+
+    now = time.monotonic()
+    user_bucket_key = f"user:{user_hash}"
+    ip_bucket_key = f"ip:{ip_hash}"
+    user_bucket = [ts for ts in _ticket_issue_rate_fallback.get(user_bucket_key, []) if now - ts < window]
+    ip_bucket = [ts for ts in _ticket_issue_rate_fallback.get(ip_bucket_key, []) if now - ts < window]
+    user_bucket.append(now)
+    ip_bucket.append(now)
+    _ticket_issue_rate_fallback[user_bucket_key] = user_bucket
+    _ticket_issue_rate_fallback[ip_bucket_key] = ip_bucket
+
+    allowed = (len(user_bucket) <= user_limit) and (len(ip_bucket) <= ip_limit)
+    retry_after = 0
+    if not allowed:
+        oldest = user_bucket[0] if len(user_bucket) > user_limit else ip_bucket[0]
+        retry_after = max(1, int(window - (now - oldest)))
+    remaining = max(0, user_limit - len(user_bucket))
+    return allowed, remaining, retry_after
+
+
+def sync_check_ticket_issuance_limit(
+    user_id: str,
+    client_ip: str = "unknown",
+) -> tuple[bool, int, int]:
+    settings = get_settings()
+    ok, result = run_coro_sync(
+        check_and_increment_ticket_issuance_limit(user_id, client_ip),
+        timeout=settings.redis_timeout_seconds,
+    )
+    if ok and isinstance(result, tuple):
+        return result
+    # Direct fallback if event loop bridge wasn't running yet
+    now = time.monotonic()
+    limit = max(1, int(settings.ticket_issuance_rate_limit_requests))
+    window = max(10, int(settings.ticket_issuance_rate_limit_window_seconds))
+    key = f"user:{_hash_identifier(user_id)}"
+    bucket = [ts for ts in _ticket_issue_rate_fallback.get(key, []) if now - ts < window]
+    bucket.append(now)
+    _ticket_issue_rate_fallback[key] = bucket
+    allowed = len(bucket) <= limit
+    retry_after = max(1, int(window - (now - bucket[0]))) if not allowed else 0
+    return allowed, max(0, limit - len(bucket)), retry_after
 
 
 def sync_check_login_rate_limit(rate_key: str) -> bool | None:

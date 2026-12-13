@@ -1,7 +1,7 @@
 export default function PageHeader({ title, subtitle, action }) {
   return (
     <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-      <div>
+      <div className="min-w-0 flex-1">
         <h1 className="font-display text-2xl font-bold tracking-tight text-[#18221D] sm:text-3xl">
           {title}
         </h1>

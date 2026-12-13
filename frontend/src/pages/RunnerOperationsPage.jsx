@@ -287,12 +287,25 @@ export default function RunnerOperationsPage() {
       <PageHeader
         title="Runner Dispatch Queue"
         subtitle="Collect prepared SeatServe orders from kitchens and complete handoffs to visitor locations."
-        action={<VenueSelector compact />}
+        action={
+          <button
+            type="button"
+            disabled={isLoadingDeliveries || !activeRunnerId}
+            onClick={loadDeliveries}
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-[#D5DDD6] bg-white px-3.5 py-2 text-sm font-semibold text-[#18221D] transition hover:bg-[#FAFAF7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#142D25] cursor-pointer disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            <RefreshCw
+              className={`h-4 w-4 ${isLoadingDeliveries ? 'animate-spin' : ''}`}
+              aria-hidden="true"
+            />
+            Refresh
+          </button>
+        }
       />
 
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E3E6E1] bg-white p-4">
+      <div className="flex flex-col gap-4 rounded-xl border border-[#E3E6E1] bg-white p-4 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex flex-wrap items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-[#142D25] text-[#B9F34D]">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[#142D25] text-[#B9F34D]">
             <Bike className="h-5 w-5" aria-hidden="true" />
           </div>
           <div>
@@ -307,7 +320,7 @@ export default function RunnerOperationsPage() {
               value={activeRunnerId}
               disabled={isLoadingVenue || runners.length === 0 || user?.role === 'runner'}
               onChange={(e) => setSelectedRunnerId(e.target.value)}
-              className="mt-1 min-h-[44px] rounded-lg border border-[#D5DDD6] bg-[#FAFAF7] px-3 py-1.5 text-sm font-semibold text-[#18221D] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#142D25]"
+              className="mt-1 min-h-[44px] w-full rounded-lg border border-[#D5DDD6] bg-[#FAFAF7] px-3 py-1.5 text-sm font-semibold text-[#18221D] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#142D25] sm:w-auto"
             >
               {runners.map((runner) => (
                 <option key={runner.id} value={runner.id}>
@@ -318,7 +331,8 @@ export default function RunnerOperationsPage() {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-3">
+          <VenueSelector compact />
           {runnerInfo ? (
             <span
               className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold capitalize ${getRunnerStatusStyle(
@@ -329,18 +343,6 @@ export default function RunnerOperationsPage() {
               Availability: {runnerInfo.status}
             </span>
           ) : null}
-          <button
-            type="button"
-            disabled={isLoadingDeliveries || !activeRunnerId}
-            onClick={loadDeliveries}
-            className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-[#D5DDD6] bg-white px-3.5 py-2 text-sm font-semibold text-[#18221D] transition hover:bg-[#FAFAF7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#142D25] disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            <RefreshCw
-              className={`h-4 w-4 ${isLoadingDeliveries ? 'animate-spin' : ''}`}
-              aria-hidden="true"
-            />
-            Refresh
-          </button>
         </div>
       </div>
 

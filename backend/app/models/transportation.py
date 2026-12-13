@@ -3,8 +3,10 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     DateTime,
+    Float,
     ForeignKey,
     ForeignKeyConstraint,
+    Index,
     Integer,
     String,
     UniqueConstraint,
@@ -125,4 +127,46 @@ class ParkingLocation(Base):
     occupancy_percent: Mapped[int] = mapped_column(Integer, nullable=False, default=50)
     is_sample_user_pin: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     is_demo: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now)
+
+
+class ParkingPin(Base):
+    __tablename__ = "parking_pins"
+    __table_args__ = (
+        UniqueConstraint("user_id", "venue_id", name="uq_parking_pin_user_venue"),
+        CheckConstraint(
+            "location_source IN ('manual', 'browser_gps')",
+            name="ck_parking_pin_source",
+        ),
+        CheckConstraint(
+            "latitude IS NULL OR (latitude >= -90.0 AND latitude <= 90.0)",
+            name="ck_parking_pin_lat",
+        ),
+        CheckConstraint(
+            "longitude IS NULL OR (longitude >= -180.0 AND longitude <= 180.0)",
+            name="ck_parking_pin_lng",
+        ),
+        CheckConstraint(
+            "gps_accuracy_meters IS NULL OR gps_accuracy_meters >= 0.0",
+            name="ck_parking_pin_acc",
+        ),
+        Index("ix_parking_pins_user_venue", "user_id", "venue_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    venue_id: Mapped[str] = mapped_column(ForeignKey("venues.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    parking_location_id: Mapped[str | None] = mapped_column(
+        ForeignKey("parking_locations.id", ondelete="SET NULL"), nullable=True
+    )
+    area_label: Mapped[str] = mapped_column(String(140), nullable=False)
+    floor_level: Mapped[str] = mapped_column(String(48), nullable=False, default="")
+    zone_label: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    slot_number: Mapped[str] = mapped_column(String(48), nullable=False, default="")
+    notes: Mapped[str] = mapped_column(String(280), nullable=False, default="")
+    latitude: Mapped[float | None] = mapped_column(Float, nullable=True)
+    longitude: Mapped[float | None] = mapped_column(Float, nullable=True)
+    gps_accuracy_meters: Mapped[float | None] = mapped_column(Float, nullable=True)
+    location_source: Mapped[str] = mapped_column(String(24), nullable=False, default="manual")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now)

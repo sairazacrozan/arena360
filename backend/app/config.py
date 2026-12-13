@@ -61,6 +61,10 @@ class Settings(BaseSettings):
     buddy_rate_limit_window_seconds: int = 60
     buddy_action_ttl_seconds: int = 300
     mongo_conversations_retention_seconds: int = 604800
+    redis_concession_cache_ttl_seconds: int = 20
+    ticket_issuance_rate_limit_requests: int = 10
+    ticket_issuance_rate_limit_window_seconds: int = 300
+    outbox_max_attempts: int = 3
 
     @property
     def effective_jwt_secret(self) -> str:

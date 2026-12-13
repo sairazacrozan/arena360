@@ -101,6 +101,7 @@ export default function FoodDrinksPage() {
     cartSubtotal,
     updateCartItem,
     clearVenueCart,
+    retryLoad,
   } = useVenue();
 
   const [activeTab, setActiveTab] = useState('order');
@@ -227,13 +228,19 @@ export default function FoodDrinksPage() {
     );
 
   useRealtimeEvents(
-    ['order.created', 'order.status_changed'],
+    ['order.created', 'order.status_changed', 'order.ready', 'runner.assigned'],
     () => {
       if (isAuthenticated && activeTab === 'track') {
         fetchOrders({ silent: true });
       }
     }
   );
+
+  useRealtimeEvents(['menu.availability_changed'], () => {
+    if (typeof retryLoad === 'function') {
+      retryLoad();
+    }
+  });
 
   // Sync missed updates when WebSocket becomes live while tracking an active order
   useEffect(() => {
@@ -711,6 +718,9 @@ export default function FoodDrinksPage() {
                     <div className="grid gap-5 sm:grid-cols-2">
                       {visibleItems.map((item) => {
                         const qty = cart[item.id] || 0;
+                        const stockQty = item.stockQuantity ?? 40;
+                        const isSoldOut = !item.isAvailable || stockQty <= 0;
+                        const atStockCap = qty >= stockQty;
                         return (
                           <article
                             key={item.id}
@@ -732,9 +742,26 @@ export default function FoodDrinksPage() {
 
                             <div className="flex flex-1 flex-col justify-between p-4">
                               <div>
-                                <p className="text-xs font-medium text-[#46534D]">
-                                  {item.vendorName} · {item.category}
-                                </p>
+                                <div className="flex items-center justify-between gap-2">
+                                  <p className="text-xs font-medium text-[#46534D]">
+                                    {item.vendorName} · {item.category}
+                                  </p>
+                                  <span
+                                    className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                                      isSoldOut
+                                        ? 'border border-[#E8C5BA] bg-[#FDF3F0] text-[#7A2A18]'
+                                        : stockQty <= 5
+                                          ? 'border border-[#E6D5A7] bg-[#FFF8E6] text-[#6B4E08]'
+                                          : 'border border-[#E3E6E1] bg-[#FAFAF7] text-[#46534D]'
+                                    }`}
+                                  >
+                                    {isSoldOut
+                                      ? 'Sold out'
+                                      : stockQty <= 5
+                                        ? `Only ${stockQty} left`
+                                        : `${stockQty} available`}
+                                  </span>
+                                </div>
                                 <h2 className="mt-1 font-display text-base font-bold text-[#18221D]">
                                   {item.name}
                                 </h2>
@@ -751,11 +778,12 @@ export default function FoodDrinksPage() {
                                 {qty === 0 ? (
                                   <button
                                     type="button"
+                                    disabled={isSoldOut}
                                     onClick={() => updateCartItem(item.id, 1)}
-                                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-[#142D25] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1C3D32] cursor-pointer"
+                                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-[#142D25] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1C3D32] cursor-pointer disabled:cursor-not-allowed disabled:opacity-45"
                                   >
                                     <Plus className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
-                                    Add
+                                    {isSoldOut ? 'Unavailable' : 'Add'}
                                   </button>
                                 ) : (
                                   <div className="inline-flex items-center gap-2 rounded-lg border border-[#E3E6E1] bg-[#FAFAF7] p-1">
@@ -773,8 +801,9 @@ export default function FoodDrinksPage() {
                                     <button
                                       type="button"
                                       aria-label={`Add one ${item.name}`}
+                                      disabled={atStockCap}
                                       onClick={() => updateCartItem(item.id, 1)}
-                                      className="flex h-10 w-10 items-center justify-center rounded-md bg-[#142D25] text-white cursor-pointer"
+                                      className="flex h-10 w-10 items-center justify-center rounded-md bg-[#142D25] text-white cursor-pointer disabled:cursor-not-allowed disabled:opacity-45"
                                     >
                                       <Plus className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
                                     </button>

@@ -1,9 +1,10 @@
-from fastapi import APIRouter, Depends, Path, Query, Response, status
+from fastapi import APIRouter, Depends, Path, Query, Request, Response, status
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.schemas.tickets import (
     DemoPassRequest,
+    GateThroughputResponse,
     TicketDetailSchema,
     TicketQrResponse,
     TicketValidateRequest,
@@ -19,11 +20,16 @@ router = APIRouter(prefix="/api", tags=["tickets"])
 @router.post("/tickets/demo-pass", response_model=TicketDetailSchema)
 def issue_demo_venue_pass(
     payload: DemoPassRequest,
+    request: Request,
     response: Response,
     actor: AuthenticatedUser = Depends(require_authenticated_actor),
     db: Session = Depends(get_db),
 ) -> TicketDetailSchema:
-    ticket, created = ticket_service.issue_demo_pass_for_visitor(db, payload, actor)
+    forwarded_for = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+    client_ip = forwarded_for or (request.client.host if request.client else "unknown")
+    ticket, created = ticket_service.issue_demo_pass_for_visitor(
+        db, payload, actor, client_ip=client_ip
+    )
     response.status_code = status.HTTP_201_CREATED if created else status.HTTP_200_OK
     return ticket
 
@@ -71,3 +77,12 @@ def get_venue_ticket_validations(
     db: Session = Depends(get_db),
 ) -> list[TicketValidationLogSchema]:
     return ticket_service.list_ticket_validations(db, venue_id, actor)
+
+
+@router.get("/admin/venues/{venue_id}/ticket-throughput", response_model=GateThroughputResponse)
+def get_venue_ticket_throughput(
+    venue_id: str = Path(..., min_length=2, max_length=64, pattern=r"^[a-z0-9-]+$"),
+    actor: AuthenticatedUser = Depends(require_authenticated_actor),
+    db: Session = Depends(get_db),
+) -> GateThroughputResponse:
+    return ticket_service.get_venue_ticket_throughput(db, venue_id, actor)

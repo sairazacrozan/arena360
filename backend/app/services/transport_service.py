@@ -6,7 +6,16 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from app.config import get_settings
-from app.models import EntranceGate, ParkingLocation, Shuttle, ShuttleReservation, Ticket, User, Venue
+from app.models import (
+    EntranceGate,
+    ParkingLocation,
+    ParkingPin,
+    Shuttle,
+    ShuttleReservation,
+    Ticket,
+    User,
+    Venue,
+)
 from app.schemas.gateflow import GateRecommendationRequest
 from app.schemas.transport import (
     AdminParkingUpdateRequest,
@@ -14,6 +23,8 @@ from app.schemas.transport import (
     AdminTransportOverviewResponse,
     CreateShuttleReservationRequest,
     ParkingDetailSchema,
+    ParkingPinSchema,
+    ParkingPinUpsertRequest,
     ParkingScoreBreakdownSchema,
     RecommendedParkingOptionSchema,
     RecommendedShuttleOptionSchema,
@@ -1104,3 +1115,166 @@ def get_admin_transport_overview(
         total_parking_capacity=total_parking_cap,
         telemetry_notice=PARKING_OCCUPANCY_NOTICE,
     )
+
+
+def _serialize_parking_pin(pin: ParkingPin) -> ParkingPinSchema:
+    has_gps = pin.latitude is not None and pin.longitude is not None
+    maps_url = (
+        f"https://www.google.com/maps/search/?api=1&query={pin.latitude:.6f},{pin.longitude:.6f}"
+        if has_gps
+        else None
+    )
+    return ParkingPinSchema(
+        id=pin.id,
+        venue_id=pin.venue_id,
+        user_id=pin.user_id,
+        parking_location_id=pin.parking_location_id,
+        area_label=pin.area_label,
+        floor_level=pin.floor_level,
+        zone_label=pin.zone_label,
+        slot_number=pin.slot_number,
+        notes=pin.notes,
+        latitude=pin.latitude,
+        longitude=pin.longitude,
+        gps_accuracy_meters=pin.gps_accuracy_meters,
+        location_source=pin.location_source,
+        has_gps_coordinates=has_gps,
+        maps_url=maps_url,
+        is_reservation=False,
+        created_at=_as_utc(pin.created_at),
+        updated_at=_as_utc(pin.updated_at),
+    )
+
+
+def get_my_parking_pin(
+    db: Session,
+    venue_id: str,
+    actor: AuthenticatedUser,
+) -> ParkingPinSchema | None:
+    venue = _get_venue_or_404(db, venue_id)
+    pin = db.scalar(
+        select(ParkingPin).where(
+            ParkingPin.venue_id == venue.id,
+            ParkingPin.user_id == actor.user_id,
+        )
+    )
+    if pin is None:
+        return None
+    return _serialize_parking_pin(pin)
+
+
+def upsert_my_parking_pin(
+    db: Session,
+    venue_id: str,
+    payload: ParkingPinUpsertRequest,
+    actor: AuthenticatedUser,
+) -> ParkingPinSchema:
+    if actor.role not in ("visitor", "admin"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only visitors or venue administrators can save a personal car pin.",
+        )
+    venue = _get_venue_or_404(db, venue_id)
+    parking_loc_id = (payload.parking_location_id or "").strip() or None
+    if parking_loc_id is not None:
+        loc = db.scalar(
+            select(ParkingLocation).where(
+                ParkingLocation.id == parking_loc_id,
+                ParkingLocation.venue_id == venue.id,
+            )
+        )
+        if loc is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Selected parking area does not belong to this venue.",
+            )
+
+    existing = db.scalar(
+        select(ParkingPin).where(
+            ParkingPin.venue_id == venue.id,
+            ParkingPin.user_id == actor.user_id,
+        )
+    )
+    now = _utc_now()
+    if existing is None:
+        pin = ParkingPin(
+            id=f"pin-{uuid.uuid4().hex[:10]}",
+            venue_id=venue.id,
+            user_id=actor.user_id,
+            parking_location_id=parking_loc_id,
+            area_label=payload.area_label.strip(),
+            floor_level=payload.floor_level.strip(),
+            zone_label=payload.zone_label.strip(),
+            slot_number=payload.slot_number.strip(),
+            notes=payload.notes.strip(),
+            latitude=payload.latitude,
+            longitude=payload.longitude,
+            gps_accuracy_meters=payload.gps_accuracy_meters,
+            location_source=payload.location_source,
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(pin)
+    else:
+        pin = existing
+        pin.parking_location_id = parking_loc_id
+        pin.area_label = payload.area_label.strip()
+        pin.floor_level = payload.floor_level.strip()
+        pin.zone_label = payload.zone_label.strip()
+        pin.slot_number = payload.slot_number.strip()
+        pin.notes = payload.notes.strip()
+        pin.latitude = payload.latitude
+        pin.longitude = payload.longitude
+        pin.gps_accuracy_meters = payload.gps_accuracy_meters
+        pin.location_source = payload.location_source
+        pin.updated_at = now
+
+    db.commit()
+    db.refresh(pin)
+    # Audit only non-GPS presence/source metadata; never broadcast private coordinates!
+    realtime_service.sync_emit_event(
+        event_type="parking.pin_saved",
+        venue_id=venue.id,
+        entity_id=pin.id,
+        entity_type="parking_pin",
+        source="parking_pin",
+        ws_payload={},
+        mongo_metadata={
+            "pin_id": pin.id,
+            "venue_id": venue.id,
+            "location_source": pin.location_source,
+            "has_gps_coordinates": pin.latitude is not None and pin.longitude is not None,
+        },
+        broadcast_ws=False,
+    )
+    return _serialize_parking_pin(pin)
+
+
+def delete_my_parking_pin(
+    db: Session,
+    venue_id: str,
+    actor: AuthenticatedUser,
+) -> dict[str, bool | str]:
+    venue = _get_venue_or_404(db, venue_id)
+    pin = db.scalar(
+        select(ParkingPin).where(
+            ParkingPin.venue_id == venue.id,
+            ParkingPin.user_id == actor.user_id,
+        )
+    )
+    if pin is None:
+        return {"deleted": False, "venue_id": venue.id}
+    pin_id = pin.id
+    db.delete(pin)
+    db.commit()
+    realtime_service.sync_emit_event(
+        event_type="parking.pin_removed",
+        venue_id=venue.id,
+        entity_id=pin_id,
+        entity_type="parking_pin",
+        source="parking_pin",
+        ws_payload={},
+        mongo_metadata={"pin_id": pin_id, "venue_id": venue.id},
+        broadcast_ws=False,
+    )
+    return {"deleted": True, "venue_id": venue.id}

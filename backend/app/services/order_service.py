@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import uuid
 from fastapi import HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from app.models import (
@@ -33,7 +33,7 @@ from app.schemas.arena import (
     VendorOrdersResponse,
 )
 from app.security import AuthenticatedUser
-from app.services import realtime_service
+from app.services import realtime_service, redis_service
 
 IST = timezone(timedelta(hours=5, minutes=30))
 
@@ -429,6 +429,22 @@ def create_order(
         db.add(order)
         db.flush()
         for menu_item, qty in validated_lines:
+            stock_res = db.execute(
+                update(MenuItem)
+                .where(
+                    MenuItem.id == menu_item.id,
+                    MenuItem.venue_id == venue.id,
+                    MenuItem.is_available.is_(True),
+                    MenuItem.stock_quantity >= qty,
+                )
+                .values(stock_quantity=MenuItem.stock_quantity - qty)
+            )
+            if stock_res.rowcount != 1:
+                db.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"'{menu_item.name}' does not have enough stock remaining ({menu_item.stock_quantity} left).",
+                )
             db.add(
                 OrderItem(
                     venue_id=venue.id,
@@ -438,7 +454,24 @@ def create_order(
                     unit_price_inr=menu_item.price_inr,
                 )
             )
+        outbox = realtime_service.enqueue_outbox_event(
+            db,
+            event_type="menu.availability_changed",
+            venue_id=venue.id,
+            entity_id=vendor.id,
+            entity_type="vendor",
+            source="seatserve_inventory",
+            payload={
+                "venue_id": venue.id,
+                "vendor_id": vendor.id,
+                "reason": "order_created",
+                "menu_item_ids": [m.id for m, _q in validated_lines],
+            },
+            broadcast_ws=True,
+        )
         db.commit()
+    except HTTPException:
+        raise
     except IntegrityError:
         db.rollback()
         if idem_key:
@@ -458,6 +491,8 @@ def create_order(
     db.refresh(order)
     if actor.role == "admin" and order.venue_id != actor.venue_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-venue order access denied.")
+    redis_service.sync_invalidate_concession_caches(venue.id, [vendor.id])
+    realtime_service.flush_outbox_events(db, [outbox.event_id])
     detail = _serialize_order(db, order)
     _emit_order_event("order.created", detail, user_id=order.user_id)
     return detail, True
@@ -627,6 +662,22 @@ def create_checkout(
             db.add(order)
             db.flush()
             for menu_item, qty in lines:
+                stock_res = db.execute(
+                    update(MenuItem)
+                    .where(
+                        MenuItem.id == menu_item.id,
+                        MenuItem.venue_id == venue.id,
+                        MenuItem.is_available.is_(True),
+                        MenuItem.stock_quantity >= qty,
+                    )
+                    .values(stock_quantity=MenuItem.stock_quantity - qty)
+                )
+                if stock_res.rowcount != 1:
+                    db.rollback()
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail=f"'{menu_item.name}' does not have enough stock remaining ({menu_item.stock_quantity} left).",
+                    )
                 db.add(
                     OrderItem(
                         venue_id=venue.id,
@@ -637,7 +688,23 @@ def create_checkout(
                     )
                 )
             created_orders.append(order)
+        outbox = realtime_service.enqueue_outbox_event(
+            db,
+            event_type="menu.availability_changed",
+            venue_id=venue.id,
+            entity_id=checkout_ref,
+            entity_type="checkout",
+            source="seatserve_inventory",
+            payload={
+                "venue_id": venue.id,
+                "vendor_ids": sorted_vendor_ids,
+                "reason": "checkout_created",
+            },
+            broadcast_ws=True,
+        )
         db.commit()
+    except HTTPException:
+        raise
     except IntegrityError:
         db.rollback()
         if idem_key:
@@ -660,6 +727,8 @@ def create_checkout(
 
     for order in created_orders:
         db.refresh(order)
+    redis_service.sync_invalidate_concession_caches(venue.id, sorted_vendor_ids)
+    realtime_service.flush_outbox_events(db, [outbox.event_id])
     checkout_resp = _build_checkout_response(db, created_orders)
     for order_model, order_detail in zip(created_orders, checkout_resp.orders):
         _emit_order_event("order.created", order_detail, user_id=order_model.user_id)
@@ -736,8 +805,32 @@ def cancel_order(db: Session, order_id: str, actor: AuthenticatedUser) -> OrderD
     prev_status = order.status
     order.status = "cancelled"
     order.cancelled_at = _utc_now()
+    order_items = list(db.scalars(select(OrderItem).where(OrderItem.order_id == order.id)))
+    for oi in order_items:
+        db.execute(
+            update(MenuItem)
+            .where(MenuItem.id == oi.menu_item_id, MenuItem.venue_id == order.venue_id)
+            .values(stock_quantity=MenuItem.stock_quantity + oi.quantity)
+        )
+    inv_outbox = realtime_service.enqueue_outbox_event(
+        db,
+        event_type="menu.availability_changed",
+        venue_id=order.venue_id,
+        entity_id=order.vendor_id,
+        entity_type="vendor",
+        source="seatserve_inventory",
+        payload={
+            "venue_id": order.venue_id,
+            "vendor_id": order.vendor_id,
+            "reason": "order_cancelled",
+            "order_id": order.id,
+        },
+        broadcast_ws=True,
+    )
     db.commit()
     db.refresh(order)
+    redis_service.sync_invalidate_concession_caches(order.venue_id, [order.vendor_id])
+    realtime_service.flush_outbox_events(db, [inv_outbox.event_id])
     detail = _serialize_order(db, order)
     _emit_order_event(
         "order.status_changed",
@@ -822,8 +915,31 @@ def update_vendor_order_status(
     elif payload.status == "ready":
         order.ready_at = now
 
+    ready_outbox = None
+    if payload.status == "ready":
+        ready_outbox = realtime_service.enqueue_outbox_event(
+            db,
+            event_type="order.ready",
+            venue_id=order.venue_id,
+            entity_id=order.id,
+            entity_type="order",
+            source="seatserve",
+            payload={
+                "order_id": order.id,
+                "order_reference": order.order_reference,
+                "venue_id": order.venue_id,
+                "vendor_id": order.vendor_id,
+                "status": "ready",
+            },
+            target_user_id=order.user_id,
+            target_vendor_id=order.vendor_id,
+            broadcast_ws=True,
+        )
+
     db.commit()
     db.refresh(order)
+    if ready_outbox is not None:
+        realtime_service.flush_outbox_events(db, [ready_outbox.event_id])
     detail = _serialize_order(db, order)
     _emit_order_event(
         "order.status_changed",
@@ -888,6 +1004,28 @@ def assign_runner_to_order(
     )
     runner.status = "delivering"
 
+    assign_outbox = realtime_service.enqueue_outbox_event(
+        db,
+        event_type="runner.assigned",
+        venue_id=order.venue_id,
+        entity_id=order.id,
+        entity_type="delivery",
+        source="seatserve",
+        payload={
+            "order_id": order.id,
+            "order_reference": order.order_reference,
+            "venue_id": order.venue_id,
+            "vendor_id": order.vendor_id,
+            "runner_id": runner.id,
+            "delivery_id": delivery.id,
+            "status": order.status,
+        },
+        target_user_id=order.user_id,
+        target_vendor_id=order.vendor_id,
+        target_runner_id=runner.id,
+        broadcast_ws=True,
+    )
+
     try:
         db.add(delivery)
         db.commit()
@@ -899,6 +1037,7 @@ def assign_runner_to_order(
         )
 
     db.refresh(order)
+    realtime_service.flush_outbox_events(db, [assign_outbox.event_id])
     if actor.role == "admin" and order.venue_id != actor.venue_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-venue order access denied.")
     detail = _serialize_order(db, order)

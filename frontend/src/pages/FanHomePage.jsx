@@ -19,6 +19,7 @@ import { Link } from 'react-router-dom';
 import CountdownBadge from '../components/CountdownBadge';
 import DeliveryLocationSelector from '../components/DeliveryLocationSelector';
 import OrderTrackingPreview from '../components/OrderTrackingPreview';
+import SecurityBagGuide from '../components/SecurityBagGuide';
 import SmartImage from '../components/SmartImage';
 import StatusPill from '../components/StatusPill';
 import TicketCard from '../components/TicketCard';
@@ -585,6 +586,9 @@ export default function FanHomePage() {
           </Link>
         </div>
       </div>
+
+      {/* Pre-Entry Security & Bag-Rule Guide */}
+      <SecurityBagGuide venueId={selectedVenue.id} venueName={selectedVenue.name} compact />
     </div>
   );
 }

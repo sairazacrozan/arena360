@@ -28,6 +28,7 @@ import {
 } from 'recharts';
 import InteractiveVenueMap from '../components/InteractiveVenueMap';
 import PageHeader from '../components/PageHeader';
+import SecurityBagGuide from '../components/SecurityBagGuide';
 import StatusPill from '../components/StatusPill';
 import TicketValidationCard from '../components/TicketValidationCard';
 import VenueSelector from '../components/VenueSelector';
@@ -66,13 +67,15 @@ export default function StadiumGatesPage() {
 
   const [gateFlow, setGateFlow] = useState(null);
   const [recommendation, setRecommendation] = useState(null);
+  const [savedParkingPin, setSavedParkingPin] = useState(null);
   const [isLoading, setIsLoading] = useState(false);
   const [isReserving, setIsReserving] = useState(false);
   const [issuingPass, setIssuingPass] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
 
   const venueId = selectedVenue.id;
-  const isAuthVisitor = isAuthenticated && user?.role === 'visitor';
+  const userRole = user?.role || null;
+  const isAuthVisitor = isAuthenticated && userRole === 'visitor';
   const visitorId = isAuthVisitor ? user?.id || null : null;
   const visitorToken = isAuthenticated ? accessToken : null;
 
@@ -100,6 +103,16 @@ export default function StadiumGatesPage() {
         ]);
         setGateFlow(flowResp);
         setRecommendation(recResp);
+        if (visitorToken && venueId && (userRole === 'visitor' || userRole === 'admin')) {
+          try {
+            const pin = await apiClient.getMyParkingPin(venueId, visitorToken);
+            setSavedParkingPin(pin || null);
+          } catch {
+            setSavedParkingPin(null);
+          }
+        } else {
+          setSavedParkingPin(null);
+        }
       } catch (err) {
         setErrorMessage(
           err?.message ||
@@ -111,7 +124,7 @@ export default function StadiumGatesPage() {
         }
       }
     },
-    [venueId, visitorId, visitorToken, requireAccessible, partySize]
+    [venueId, userRole, visitorId, visitorToken, requireAccessible, partySize]
   );
 
   const { isLive } = useRealtime();
@@ -480,7 +493,7 @@ export default function StadiumGatesPage() {
       ) : null}
 
       {/* Interactive Venue Map synced with live GateFlow data */}
-      <InteractiveVenueMap venue={liveVenueForMap} />
+      <InteractiveVenueMap venue={liveVenueForMap} savedParkingPin={savedParkingPin} />
 
       {/* Entrance List with Plain-Language Status Labels */}
       <section className="space-y-4">
@@ -658,6 +671,9 @@ export default function StadiumGatesPage() {
         validation={selectedVenue.gateFlow.ticketValidation}
         venueName={selectedVenue.name}
       />
+
+      {/* Pre-Entry Security & Bag-Rule Guide */}
+      <SecurityBagGuide venueId={selectedVenue.id} venueName={selectedVenue.name} />
 
       {/* Expandable Queue Forecast Outlook (Advanced details tucked cleanly away) */}
       <section className="rounded-xl border border-[#E3E6E1] bg-white">

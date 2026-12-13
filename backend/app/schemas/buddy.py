@@ -28,6 +28,9 @@ class BuddyRecommendationCardSchema(BaseModel):
         "visit_plan",
         "passes",
         "fallback_checkout",
+        "security_policy",
+        "parking_pin",
+        "concession_stock",
     ]
     title: str
     subtitle: str | None = None

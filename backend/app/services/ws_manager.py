@@ -23,10 +23,13 @@ PUBLIC_VENUE_EVENTS = frozenset(
         "gate.congestion_changed",
         "shuttle.availability_changed",
         "parking.occupancy_changed",
+        "menu.availability_changed",
     }
 )
-STAFF_ALERT_EVENTS = frozenset({"gate.alert_created"})
-ORDER_EVENTS = frozenset({"order.created", "order.status_changed"})
+STAFF_ALERT_EVENTS = frozenset({"gate.alert_created", "ticket.validated"})
+ORDER_EVENTS = frozenset(
+    {"order.created", "order.status_changed", "order.ready", "runner.assigned"}
+)
 RESERVATION_EVENTS = frozenset({"shuttle.reservation_created", "shuttle.reservation_cancelled"})
 
 

@@ -77,3 +77,40 @@ class TicketValidationLogSchema(BaseModel):
     outcome: str
     message: str
     validated_at: datetime
+
+
+class GateThroughputGateSchema(BaseModel):
+    gate_id: str
+    gate_name: str
+    total_attempts: int
+    successful_admissions: int
+    rejected_scans: int
+    duplicate_attempts: int
+    expired_rejections: int
+    wrong_gate_rejections: int
+
+
+class GateThroughputBucketSchema(BaseModel):
+    minute_label: str
+    admissions: int
+    rejections: int
+    total: int
+
+
+class GateThroughputResponse(BaseModel):
+    venue_id: str
+    venue_name: str
+    total_attempts: int
+    successful_admissions: int
+    rejected_scans: int
+    duplicate_attempts: int
+    expired_rejections: int
+    wrong_gate_rejections: int
+    admissions_per_minute: float
+    peak_admissions_per_minute: int
+    per_gate_breakdown: list[GateThroughputGateSchema]
+    minute_buckets: list[GateThroughputBucketSchema]
+    recent_validations: list[TicketValidationLogSchema]
+    is_simulated_telemetry: bool = False
+    metrics_source_label: str = "Application-recorded gate scan logs (PostgreSQL)"
+    generated_at: datetime

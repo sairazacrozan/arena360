@@ -83,6 +83,7 @@ export default function AdminCommandCenterPage() {
   const [actionFeedback, setActionFeedback] = useState('');
   const [transportOverview, setTransportOverview] = useState(null);
   const [departureEdits, setDepartureEdits] = useState({});
+  const [throughputData, setThroughputData] = useState(null);
 
   const venueId = selectedVenue.id;
   const adminVenueId = user?.venue_id || null;
@@ -104,12 +105,14 @@ export default function AdminCommandCenterPage() {
         setAlerts(alertsResp);
 
         if (isAdminAuthorized && accessToken && adminVenueId === venueId) {
-          const tOverview = await apiClient.getAdminTransportOverview(
-            venueId,
-            accessToken
-          );
+          const [tOverview, throughputResp] = await Promise.all([
+            apiClient.getAdminTransportOverview(venueId, accessToken),
+            apiClient.getAdminTicketThroughput(venueId, accessToken).catch(() => null),
+          ]);
           setTransportOverview(tOverview);
+          setThroughputData(throughputResp);
         } else {
+          setThroughputData(null);
           const [shResp, pkResp] = await Promise.all([
             apiClient.getVenueShuttles(venueId),
             apiClient.getVenueParking(venueId),
@@ -167,6 +170,7 @@ export default function AdminCommandCenterPage() {
       'gate.telemetry_updated',
       'gate.congestion_changed',
       'gate.alert_created',
+      'ticket.validated',
       'shuttle.availability_changed',
       'shuttle.reservation_created',
       'shuttle.reservation_cancelled',
@@ -371,7 +375,7 @@ export default function AdminCommandCenterPage() {
     <div className="space-y-6">
       <section className="rounded-xl border border-[#142D25] bg-[#142D25] p-5 text-white sm:p-6">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <div>
+          <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <span className="inline-flex items-center gap-1.5 rounded bg-[#B9F34D] px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide text-[#142D25]">
                 <Shield className="h-3 w-3" strokeWidth={2} />
@@ -406,7 +410,7 @@ export default function AdminCommandCenterPage() {
         </div>
       </section>
 
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E3E6E1] bg-white p-4">
+      <div className="flex flex-col gap-3 rounded-xl border border-[#E3E6E1] bg-white p-4 sm:flex-row sm:items-center sm:justify-between">
         <VenueSelector compact />
         <div className="flex flex-wrap items-center gap-2 text-xs">
           {!isAdminAuthorized && authStatus !== 'checking' ? (
@@ -1222,6 +1226,145 @@ export default function AdminCommandCenterPage() {
             ))}
           </div>
         </div>
+      </section>
+
+      {/* Live Gate-Scan Throughput Monitoring (Application Scan Logs, Non-Simulated) */}
+      <section
+        aria-label="Gate-scan throughput monitoring"
+        className="space-y-4 rounded-xl border border-[#E3E6E1] bg-white p-5"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="font-display text-base font-bold text-[#18221D]">
+              Gate-Scan Throughput Monitoring · {selectedVenueName}
+            </h2>
+            <p className="text-xs text-[#46534D]">
+              Live gate validation attempts and admission throughput from PostgreSQL scan records (distinct from simulated queue estimates above).
+            </p>
+          </div>
+          <span className="rounded border border-[#C9DEC3] bg-[#F1FCE0] px-2.5 py-1 text-[11px] font-semibold text-[#142D25]">
+            Actual App Scan Logs (Non-Simulated)
+          </span>
+        </div>
+
+        {!isAdminAuthorized || adminVenueId !== venueId ? (
+          <div className="rounded-lg border border-dashed border-[#D8DED9] bg-[#FAFAF7] p-4 text-xs text-[#526059]">
+            Sign in as the authorized administrator for {selectedVenueName} to view live gate-scan throughput and sanitized scan audit activity.
+          </div>
+        ) : throughputData ? (
+          <div className="space-y-5">
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="rounded-lg border border-[#E3E6E1] bg-[#FAFAF7] p-3.5">
+                <p className="text-[11px] font-semibold text-[#526059]">Total Validation Attempts</p>
+                <p className="mt-1 font-display text-xl font-bold text-[#18221D]">
+                  {formatNumber(throughputData.total_attempts)}
+                </p>
+                <p className="mt-0.5 text-[11px] text-[#46534D]">
+                  {formatNumber(throughputData.successful_admissions)} admitted · {formatNumber(throughputData.rejected_scans)} rejected
+                </p>
+              </div>
+              <div className="rounded-lg border border-[#E3E6E1] bg-[#FAFAF7] p-3.5">
+                <p className="text-[11px] font-semibold text-[#526059]">Admissions Rate (15m avg)</p>
+                <p className="mt-1 font-display text-xl font-bold text-[#142D25]">
+                  {throughputData.admissions_per_minute} / min
+                </p>
+                <p className="mt-0.5 text-[11px] text-[#46534D]">
+                  Peak: {throughputData.peak_admissions_per_minute} admissions/min
+                </p>
+              </div>
+              <div className="rounded-lg border border-[#E3E6E1] bg-[#FAFAF7] p-3.5">
+                <p className="text-[11px] font-semibold text-[#526059]">Duplicate Entry Blocks</p>
+                <p className="mt-1 font-display text-xl font-bold text-[#7A2A18]">
+                  {formatNumber(throughputData.duplicate_attempts)}
+                </p>
+                <p className="mt-0.5 text-[11px] text-[#46534D]">Blocked by atomic row lock</p>
+              </div>
+              <div className="rounded-lg border border-[#E3E6E1] bg-[#FAFAF7] p-3.5">
+                <p className="text-[11px] font-semibold text-[#526059]">Expired / Ineligible Scans</p>
+                <p className="mt-1 font-display text-xl font-bold text-[#5C4612]">
+                  {formatNumber(throughputData.expired_rejections + throughputData.wrong_gate_rejections)}
+                </p>
+                <p className="mt-0.5 text-[11px] text-[#46534D]">
+                  {formatNumber(throughputData.expired_rejections)} expired · {formatNumber(throughputData.wrong_gate_rejections)} wrong gate
+                </p>
+              </div>
+            </div>
+
+            <div className="grid gap-5 lg:grid-cols-12">
+              <div className="rounded-lg border border-[#E3E6E1] bg-[#FAFAF7] p-4 lg:col-span-7">
+                <h3 className="text-xs font-bold text-[#18221D]">
+                  Per-Gate Scan Breakdown (Admitted vs Rejected)
+                </h3>
+                <div className="mt-3 h-56 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart
+                      data={throughputData.per_gate_breakdown || []}
+                      margin={{ top: 8, right: 12, left: -12, bottom: 0 }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" stroke="#E3E6E1" vertical={false} />
+                      <XAxis dataKey="gate_name" tick={{ fill: '#46534D', fontSize: 11 }} />
+                      <YAxis allowDecimals={false} tick={{ fill: '#46534D', fontSize: 11 }} />
+                      <Tooltip />
+                      <Legend wrapperStyle={{ fontSize: '11px' }} />
+                      <Bar
+                        dataKey="successful_admissions"
+                        name="Admitted"
+                        fill="#142D25"
+                        radius={[4, 4, 0, 0]}
+                      />
+                      <Bar
+                        dataKey="rejected_scans"
+                        name="Rejected"
+                        fill="#B54B34"
+                        radius={[4, 4, 0, 0]}
+                      />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+
+              <div className="rounded-lg border border-[#E3E6E1] bg-[#FAFAF7] p-4 lg:col-span-5">
+                <h3 className="text-xs font-bold text-[#18221D]">
+                  Recent Sanitized Validation Activity
+                </h3>
+                {throughputData.recent_validations?.length ? (
+                  <div className="mt-2.5 max-h-56 space-y-2 overflow-y-auto pr-1">
+                    {throughputData.recent_validations.slice(0, 8).map((ev) => (
+                      <div
+                        key={ev.id}
+                        className="rounded border border-[#E3E6E1] bg-white px-3 py-2 text-[11px]"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono font-bold text-[#142D25]">
+                            {ev.submitted_reference}
+                          </span>
+                          <span
+                            className={`rounded px-1.5 py-0.5 font-semibold ${
+                              ev.outcome === 'valid'
+                                ? 'bg-[#F1FCE0] text-[#142D25]'
+                                : 'bg-[#FDF3F0] text-[#7A2A18]'
+                            }`}
+                          >
+                            {ev.outcome.replace('_', ' ')}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 text-[#46534D]">
+                          Gate: {ev.gate_id} · {formatSnapshotTime(ev.validated_at)} IST
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="mt-3 text-xs text-[#526059]">
+                    No gate scan attempts recorded at {selectedVenueName} yet.
+                  </p>
+                )}
+              </div>
+            </div>
+          </div>
+        ) : (
+          <p className="text-xs text-[#526059]">Loading gate-scan throughput metrics...</p>
+        )}
       </section>
     </div>
   );

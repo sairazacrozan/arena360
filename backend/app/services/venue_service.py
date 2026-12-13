@@ -2,7 +2,9 @@ from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from app.config import get_settings
-from app.services import redis_service
+from app.security import AuthenticatedUser
+from app.services import realtime_service, redis_service
+from app.services.security_policy_data import get_venue_security_policy as lookup_security_policy
 from app.models import (
     CongestionAlert,
     DeliveryLocation,
@@ -23,6 +25,7 @@ from app.schemas.arena import (
     DeliveryRunnerSchema,
     EntranceGateSchema,
     MenuItemSchema,
+    MenuItemAvailabilityUpdateRequest,
     ParkingLocationSchema,
     ShuttleSchema,
     TicketSummarySchema,
@@ -32,6 +35,7 @@ from app.schemas.arena import (
     VenueDetailSchema,
     VenueGatesResponse,
     VenueRunnersResponse,
+    VenueSecurityPolicySchema,
     VenueSummarySchema,
     VenueVendorsResponse,
 )
@@ -264,10 +268,6 @@ def list_venue_runners(db: Session, venue_id: str) -> VenueRunnersResponse:
 
 
 def get_vendor_menu(db: Session, vendor_id: str) -> VendorMenuResponse:
-    cache_key = f"vendors:{vendor_id}:menu"
-    cached = redis_service.sync_get_json(cache_key)
-    if isinstance(cached, dict):
-        return VendorMenuResponse.model_validate(cached)
     vendor = db.scalar(select(Vendor).where(Vendor.id == vendor_id))
     if vendor is None:
         raise HTTPException(
@@ -275,10 +275,21 @@ def get_vendor_menu(db: Session, vendor_id: str) -> VendorMenuResponse:
             detail=f"Vendor '{vendor_id}' was not found.",
         )
 
+    settings = get_settings()
+    ttl = max(5, int(settings.redis_concession_cache_ttl_seconds))
+    cache_key = redis_service.concession_menu_cache_key(vendor.venue_id, vendor.id)
+    cached = redis_service.sync_get_json(cache_key)
+    if isinstance(cached, dict) and cached.get("venue_id") == vendor.venue_id:
+        return VendorMenuResponse.model_validate(cached)
+
     items = list(
         db.scalars(
             select(MenuItem)
-            .where(MenuItem.vendor_id == vendor_id, MenuItem.is_available.is_(True))
+            .where(
+                MenuItem.venue_id == vendor.venue_id,
+                MenuItem.vendor_id == vendor_id,
+                MenuItem.is_available.is_(True),
+            )
             .order_by(MenuItem.category.asc(), MenuItem.name.asc())
         )
     )
@@ -288,10 +299,117 @@ def get_vendor_menu(db: Session, vendor_id: str) -> VendorMenuResponse:
         vendor_name=vendor.name,
         avg_prep_mins=vendor.avg_prep_mins,
         items=[MenuItemSchema.model_validate(item) for item in items],
+        cache_ttl_seconds=ttl,
     )
     redis_service.sync_set_json(
         cache_key,
         result.model_dump(mode="json"),
-        get_settings().redis_venue_cache_ttl_seconds,
+        ttl,
     )
     return result
+
+
+def get_venue_security_policy(db: Session, venue_id: str) -> VenueSecurityPolicySchema:
+    venue = _get_venue_or_404(db, venue_id)
+    policy = lookup_security_policy(venue.id)
+    if policy is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Security guide for venue '{venue_id}' was not found.",
+        )
+    return VenueSecurityPolicySchema.model_validate(policy)
+
+
+def list_vendor_menu_manage(
+    db: Session,
+    vendor_id: str,
+    actor: AuthenticatedUser,
+) -> VendorMenuResponse:
+    if actor.role not in ("vendor", "admin"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Vendor or admin role required.")
+    if actor.role == "vendor" and actor.actor_id != vendor_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cannot access another kitchen's menu.")
+    vendor = db.scalar(select(Vendor).where(Vendor.id == vendor_id))
+    if vendor is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Vendor '{vendor_id}' was not found.")
+    if actor.role == "admin" and vendor.venue_id != actor.venue_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-venue kitchen access denied.")
+
+    items = list(
+        db.scalars(
+            select(MenuItem)
+            .where(MenuItem.venue_id == vendor.venue_id, MenuItem.vendor_id == vendor.id)
+            .order_by(MenuItem.category.asc(), MenuItem.name.asc())
+        )
+    )
+    return VendorMenuResponse(
+        vendor_id=vendor.id,
+        venue_id=vendor.venue_id,
+        vendor_name=vendor.name,
+        avg_prep_mins=vendor.avg_prep_mins,
+        items=[MenuItemSchema.model_validate(item) for item in items],
+        cache_ttl_seconds=max(5, int(get_settings().redis_concession_cache_ttl_seconds)),
+    )
+
+
+def update_vendor_menu_item(
+    db: Session,
+    vendor_id: str,
+    item_id: str,
+    payload: MenuItemAvailabilityUpdateRequest,
+    actor: AuthenticatedUser,
+) -> MenuItemSchema:
+    if actor.role not in ("vendor", "admin"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Vendor or admin role required.")
+    if actor.role == "vendor" and actor.actor_id != vendor_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cannot modify another kitchen's menu.")
+
+    vendor = db.scalar(select(Vendor).where(Vendor.id == vendor_id))
+    if vendor is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Vendor '{vendor_id}' was not found.")
+    if actor.role == "admin" and vendor.venue_id != actor.venue_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-venue kitchen update denied.")
+
+    item = db.scalar(
+        select(MenuItem).where(
+            MenuItem.id == item_id,
+            MenuItem.vendor_id == vendor.id,
+            MenuItem.venue_id == vendor.venue_id,
+        )
+    )
+    if item is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Menu item '{item_id}' was not found.")
+
+    if payload.stock_quantity is not None:
+        item.stock_quantity = payload.stock_quantity
+        if payload.stock_quantity == 0 and payload.is_available is None:
+            item.is_available = False
+        elif payload.stock_quantity > 0 and payload.is_available is None and not item.is_available:
+            item.is_available = True
+    if payload.is_available is not None:
+        item.is_available = payload.is_available
+
+    outbox = realtime_service.enqueue_outbox_event(
+        db,
+        event_type="menu.availability_changed",
+        venue_id=vendor.venue_id,
+        entity_id=item.id,
+        entity_type="menu_item",
+        source="seatserve_inventory",
+        payload={
+            "menu_item_id": item.id,
+            "vendor_id": vendor.id,
+            "venue_id": vendor.venue_id,
+            "name": item.name,
+            "is_available": item.is_available,
+            "stock_quantity": item.stock_quantity,
+            "reason": "vendor_inventory_update",
+        },
+        broadcast_ws=True,
+        invalidate_caches=False,
+    )
+    db.commit()
+    db.refresh(item)
+    redis_service.sync_invalidate_concession_caches(vendor.venue_id, [vendor.id])
+    realtime_service.flush_outbox_events(db, [outbox.event_id])
+    return MenuItemSchema.model_validate(item)

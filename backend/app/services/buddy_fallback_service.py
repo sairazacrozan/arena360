@@ -95,6 +95,37 @@ async def generate_fallback_reply(
             parts.append(f"- **{st['step']}**: {st['detail']}")
         return "\n".join(parts), FALLBACK_PROVIDER_NOTICE
 
+    if any(k in lower for k in ("bag", "backpack", "prohibited", "security", "allowed inside", "bring inside", "umbrella", "bottle")):
+        pol = await execute_tool("get_security_and_bag_policy", {}, ctx)
+        if pol.get("ok"):
+            parts.append(f"**{pol['policy_title']}** *(Demonstration policy)*:")
+            parts.append(f"- **Bag guidance**: {pol['bag_size_limit']} ({pol['clear_bag_note']})")
+            parts.append("- **Permitted**: " + "; ".join(pol["permitted_items"][:3]))
+            parts.append("- **Prohibited**: " + "; ".join(pol["prohibited_items"][:3]))
+        else:
+            parts.append(pol.get("error") or f"Check the Pre-Entry Security Guide on Entrances for {ctx.venue.name}.")
+        return "\n".join(parts), FALLBACK_PROVIDER_NOTICE
+
+    if any(k in lower for k in ("where is my car", "my car", "parked", "parking pin", "saved car", "car location")):
+        pin_res = await execute_tool("get_my_parking_pin", {}, ctx)
+        if pin_res.get("has_saved_pin"):
+            parts.append(pin_res["directions_guidance"])
+        else:
+            parts.append(pin_res.get("message") or f"No saved car pin found at {ctx.venue.name}.")
+        return "\n".join(parts), FALLBACK_PROVIDER_NOTICE
+
+    if any(k in lower for k in ("stock", "sold out", "available items", "availability")):
+        stock_res = await execute_tool("get_concession_availability", {}, ctx)
+        items = stock_res.get("items") or []
+        if items:
+            parts.append(f"Current concession availability at **{ctx.venue.name}**:")
+            for it in items[:6]:
+                status_text = f"{it['stock_quantity']} left" if it["in_stock"] else "Sold out / closed"
+                parts.append(f"- **{it['name']}** ({it['vendor_name']}) — ₹{int(it['price_inr'])} · {status_text}")
+        else:
+            parts.append(f"No concession items found at {ctx.venue.name}.")
+        return "\n".join(parts), FALLBACK_PROVIDER_NOTICE
+
     if any(k in lower for k in ("where is my", "track", "my order", "order status")):
         res = await execute_tool("get_my_orders", {}, ctx)
         orders = res.get("orders") or []

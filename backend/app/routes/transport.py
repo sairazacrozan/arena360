@@ -7,6 +7,8 @@ from app.schemas.transport import (
     AdminTransportOverviewResponse,
     CreateShuttleReservationRequest,
     ParkingDetailSchema,
+    ParkingPinSchema,
+    ParkingPinUpsertRequest,
     ShuttleDetailSchema,
     ShuttleReservationSchema,
     TransportRecommendationsResponse,
@@ -136,3 +138,31 @@ def admin_update_parking(
     db: Session = Depends(get_db),
 ) -> ParkingDetailSchema:
     return transport_service.update_admin_parking(db, parking_id, payload, actor)
+
+
+@router.get("/venues/{venue_id}/parking-pin", response_model=ParkingPinSchema | None)
+def get_my_parking_pin(
+    venue_id: str = Path(..., min_length=2, max_length=64, pattern=r"^[a-z0-9-]+$"),
+    actor: AuthenticatedUser = Depends(require_authenticated_actor),
+    db: Session = Depends(get_db),
+) -> ParkingPinSchema | None:
+    return transport_service.get_my_parking_pin(db, venue_id, actor)
+
+
+@router.put("/venues/{venue_id}/parking-pin", response_model=ParkingPinSchema)
+def upsert_my_parking_pin(
+    payload: ParkingPinUpsertRequest,
+    venue_id: str = Path(..., min_length=2, max_length=64, pattern=r"^[a-z0-9-]+$"),
+    actor: AuthenticatedUser = Depends(require_authenticated_actor),
+    db: Session = Depends(get_db),
+) -> ParkingPinSchema:
+    return transport_service.upsert_my_parking_pin(db, venue_id, payload, actor)
+
+
+@router.delete("/venues/{venue_id}/parking-pin")
+def delete_my_parking_pin(
+    venue_id: str = Path(..., min_length=2, max_length=64, pattern=r"^[a-z0-9-]+$"),
+    actor: AuthenticatedUser = Depends(require_authenticated_actor),
+    db: Session = Depends(get_db),
+) -> dict[str, bool | str]:
+    return transport_service.delete_my_parking_pin(db, venue_id, actor)

@@ -62,6 +62,7 @@ class MenuItemSchema(BaseModel):
     image_key: str
     description: str
     is_available: bool
+    stock_quantity: int = 40
     is_demo: bool
 
 
@@ -206,7 +207,34 @@ class VendorMenuResponse(BaseModel):
     vendor_name: str
     avg_prep_mins: int
     items: list[MenuItemSchema]
+    cache_ttl_seconds: int = 20
     is_demo: bool = True
+
+
+class MenuItemAvailabilityUpdateRequest(BaseModel):
+    is_available: bool | None = None
+    stock_quantity: int | None = Field(default=None, ge=0, le=500)
+
+
+class SecurityChecklistItemSchema(BaseModel):
+    id: str
+    label: str
+
+
+class VenueSecurityPolicySchema(BaseModel):
+    venue_id: str
+    venue_name: str
+    policy_title: str
+    bag_size_limit: str
+    clear_bag_required: bool
+    clear_bag_note: str
+    permitted_items: list[str]
+    prohibited_items: list[str]
+    screening_steps: list[str]
+    digital_ticket_readiness: list[str]
+    checklist_items: list[SecurityChecklistItemSchema]
+    is_demo_policy: bool = True
+    notice: str
 
 
 # ---- Milestone 3: SeatServe Order & Delivery Schemas ----

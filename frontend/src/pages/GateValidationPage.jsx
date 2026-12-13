@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import PageHeader from '../components/PageHeader';
+import VenueSelector from '../components/VenueSelector';
 import { useAuth } from '../hooks/useAuth';
 import { useVenue } from '../hooks/useVenue';
 import { apiClient } from '../services/apiClient';
@@ -182,6 +183,13 @@ export default function GateValidationPage() {
           </button>
         }
       />
+
+      <div className="flex flex-col gap-3 rounded-xl border border-[#E3E6E1] bg-white p-4 sm:flex-row sm:items-center sm:justify-between">
+        <VenueSelector compact />
+        <span className="text-xs text-[#526059]">
+          Gate staff and venue admins operate strictly within their assigned venue.
+        </span>
+      </div>
 
       <div className="grid gap-6 lg:grid-cols-12">
         <form

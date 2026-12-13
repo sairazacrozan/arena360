@@ -97,6 +97,21 @@ export default function ShuttleParkingPage() {
   const [confirmedReservation, setConfirmedReservation] = useState(null);
   const [cancellingId, setCancellingId] = useState('');
 
+  // Find My Car — Personal Parking Pin state
+  const [savedPin, setSavedPin] = useState(null);
+  const [isEditingPin, setIsEditingPin] = useState(false);
+  const [pinLocationId, setPinLocationId] = useState('');
+  const [pinAreaLabel, setPinAreaLabel] = useState('');
+  const [pinFloor, setPinFloor] = useState('');
+  const [pinZone, setPinZone] = useState('');
+  const [pinSlot, setPinSlot] = useState('');
+  const [pinNotes, setPinNotes] = useState('');
+  const [pinCoords, setPinCoords] = useState(null);
+  const [pinStatusMsg, setPinStatusMsg] = useState('');
+  const [pinErrorMsg, setPinErrorMsg] = useState('');
+  const [savingPin, setSavingPin] = useState(false);
+  const [locatingGps, setLocatingGps] = useState(false);
+
   const { isLive } = useRealtime();
 
   const loadTransportData = useCallback(
@@ -141,17 +156,23 @@ export default function ShuttleParkingPage() {
 
         if (isAuthenticated && accessToken) {
           try {
-            const resList = await apiClient.listShuttleReservations(venueId, accessToken);
+            const [resList, pinResp] = await Promise.all([
+              apiClient.listShuttleReservations(venueId, accessToken),
+              apiClient.getMyParkingPin(venueId, accessToken).catch(() => null),
+            ]);
             setReservations(Array.isArray(resList) ? resList : []);
+            setSavedPin(pinResp || null);
           } catch (resErr) {
             if (resErr?.status === 401) {
               handleUnauthorized();
               return;
             }
             setReservations([]);
+            setSavedPin(null);
           }
         } else {
           setReservations([]);
+          setSavedPin(null);
         }
       } catch (err) {
         if (err?.status === 401) {
@@ -203,6 +224,35 @@ export default function ShuttleParkingPage() {
     () => parkingData?.parking_locations || [],
     [parkingData]
   );
+
+  const resolvedPinLocationId = useMemo(() => {
+    if (pinLocationId === '__custom__') return '';
+    if (pinLocationId && parkingLocations.some((l) => l.id === pinLocationId)) {
+      return pinLocationId;
+    }
+    return parkingLocations[0]?.id || '';
+  }, [pinLocationId, parkingLocations]);
+
+  const startEditingPin = () => {
+    if (savedPin) {
+      setPinLocationId(savedPin.parking_location_id || '__custom__');
+      setPinAreaLabel(savedPin.area_label || '');
+      setPinFloor(savedPin.floor_level || '');
+      setPinZone(savedPin.zone_label || '');
+      setPinSlot(savedPin.slot_number || '');
+      setPinNotes(savedPin.notes || '');
+      setPinCoords(
+        savedPin.has_gps_coordinates
+          ? {
+              latitude: savedPin.latitude,
+              longitude: savedPin.longitude,
+              accuracy: savedPin.gps_accuracy_meters,
+            }
+          : null
+      );
+    }
+    setIsEditingPin(true);
+  };
 
   const recommendedShuttleId = recommendations?.recommended_shuttle?.shuttle?.id || null;
   const recommendedParkingId = recommendations?.recommended_parking?.parking?.id || null;
@@ -325,6 +375,109 @@ export default function ShuttleParkingPage() {
       setActionError(err?.message || 'Could not cancel this reservation.');
     } finally {
       setCancellingId('');
+    }
+  };
+
+  const handleCaptureGps = () => {
+    setPinErrorMsg('');
+    setPinStatusMsg('');
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setPinErrorMsg(
+        'Browser GPS is unavailable here. You can still save your floor, zone, and slot manually.'
+      );
+      return;
+    }
+    setLocatingGps(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setPinCoords({
+          latitude: Number(pos.coords.latitude.toFixed(6)),
+          longitude: Number(pos.coords.longitude.toFixed(6)),
+          accuracy: Number((pos.coords.accuracy || 0).toFixed(1)),
+        });
+        setPinStatusMsg('GPS coordinates captured. Click Save Car Pin to store them.');
+        setLocatingGps(false);
+      },
+      () => {
+        setPinErrorMsg(
+          'Location permission was denied or timed out. No problem — enter your parking floor, zone, or slot manually.'
+        );
+        setLocatingGps(false);
+      },
+      { enableHighAccuracy: true, timeout: 8000, maximumAge: 0 }
+    );
+  };
+
+  const handleSaveParkingPin = async (e) => {
+    e.preventDefault();
+    if (!accessToken || savingPin) return;
+    const chosenLot = parkingLocations.find((lot) => lot.id === resolvedPinLocationId);
+    const resolvedArea = (
+      pinLocationId === '__custom__' || !chosenLot
+        ? pinAreaLabel
+        : chosenLot.zone_name
+    ).trim();
+    if (!resolvedArea) {
+      setPinErrorMsg('Please select or enter a parking area name.');
+      return;
+    }
+    setSavingPin(true);
+    setPinErrorMsg('');
+    setPinStatusMsg('');
+    try {
+      const saved = await apiClient.saveMyParkingPin(
+        venueId,
+        {
+          parking_location_id: resolvedPinLocationId || null,
+          area_label: resolvedArea,
+          floor_level: pinFloor.trim(),
+          zone_label: pinZone.trim(),
+          slot_number: pinSlot.trim(),
+          notes: pinNotes.trim(),
+          latitude: pinCoords ? pinCoords.latitude : null,
+          longitude: pinCoords ? pinCoords.longitude : null,
+          gps_accuracy_meters: pinCoords?.accuracy ?? null,
+          location_source: pinCoords ? 'browser_gps' : 'manual',
+        },
+        accessToken
+      );
+      setSavedPin(saved);
+      setIsEditingPin(false);
+      setPinStatusMsg('Your parked car location is saved to your account for this venue.');
+    } catch (err) {
+      if (err?.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+      setPinErrorMsg(err?.message || 'Unable to save parking pin right now.');
+    } finally {
+      setSavingPin(false);
+    }
+  };
+
+  const handleDeleteParkingPin = async () => {
+    if (!accessToken || savingPin) return;
+    setSavingPin(true);
+    setPinErrorMsg('');
+    setPinStatusMsg('');
+    try {
+      await apiClient.deleteMyParkingPin(venueId, accessToken);
+      setSavedPin(null);
+      setIsEditingPin(false);
+      setPinCoords(null);
+      setPinFloor('');
+      setPinZone('');
+      setPinSlot('');
+      setPinNotes('');
+      setPinStatusMsg('Saved parking pin removed.');
+    } catch (err) {
+      if (err?.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+      setPinErrorMsg(err?.message || 'Unable to remove parking pin.');
+    } finally {
+      setSavingPin(false);
     }
   };
 
@@ -954,6 +1107,256 @@ export default function ShuttleParkingPage() {
               {parkingData?.occupancy_notice ||
                 'Simulated parking occupancy (demo records). Parking spaces are informational only and cannot be reserved.'}
             </p>
+          </div>
+
+          {/* Find My Car — Private Saved Parking Pin */}
+          <div className="space-y-3 rounded-xl border border-[#E3E6E1] bg-white p-5">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="font-display text-base font-bold text-[#18221D]">
+                    Find My Car — Saved Parking Pin
+                  </h3>
+                  <span className="rounded border border-[#C9DEC3] bg-[#F1FCE0] px-2 py-0.5 text-[10px] font-semibold text-[#142D25]">
+                    Personal Reminder (Not a reservation)
+                  </span>
+                </div>
+                <p className="mt-0.5 text-xs text-[#526059]">
+                  Private to your account at {selectedVenue.name}. GPS is only captured if you click below.
+                </p>
+              </div>
+            </div>
+
+            {pinStatusMsg ? (
+              <div
+                role="status"
+                className="rounded-lg border border-[#C9DEC3] bg-[#F1FCE0] px-3 py-2 text-xs font-medium text-[#142D25]"
+              >
+                {pinStatusMsg}
+              </div>
+            ) : null}
+
+            {pinErrorMsg ? (
+              <div
+                role="alert"
+                className="rounded-lg border border-[#E8C5BA] bg-[#FDF3F0] px-3 py-2 text-xs text-[#7A2A18]"
+              >
+                {pinErrorMsg}
+              </div>
+            ) : null}
+
+            {!isAuthenticated ? (
+              <div className="rounded-lg border border-dashed border-[#D8DED9] bg-[#FAFAF7] p-4 text-xs text-[#46534D]">
+                <p>Sign in to save your parked car floor, zone, slot, and optional GPS pin for this venue.</p>
+                <Link
+                  to="/login?redirect=/shuttle-parking"
+                  className="mt-2.5 inline-flex min-h-[40px] items-center rounded-lg bg-[#142D25] px-3.5 py-1.5 font-semibold text-white"
+                >
+                  Sign in to save car pin
+                </Link>
+              </div>
+            ) : savedPin && !isEditingPin ? (
+              <div className="space-y-3 rounded-lg border border-[#C9DEC3] bg-[#FAFAF7] p-4 text-xs">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <p className="font-display text-sm font-bold text-[#142D25]">
+                      {savedPin.area_label}
+                    </p>
+                    <p className="mt-1 text-[#18221D]">
+                      {[
+                        savedPin.floor_level ? `Floor: ${savedPin.floor_level}` : null,
+                        savedPin.zone_label ? `Zone: ${savedPin.zone_label}` : null,
+                        savedPin.slot_number ? `Slot: ${savedPin.slot_number}` : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ') || 'Area saved'}
+                    </p>
+                    {savedPin.notes ? (
+                      <p className="mt-1 text-[#46534D]">Note: {savedPin.notes}</p>
+                    ) : null}
+                    <p className="mt-1 text-[11px] text-[#526059]">
+                      Saved {formatIstTimestamp(savedPin.updated_at)} ·{' '}
+                      {savedPin.has_gps_coordinates
+                        ? `GPS saved (${savedPin.latitude}, ${savedPin.longitude})`
+                        : 'Manual location entry'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {savedPin.maps_url ? (
+                    <a
+                      href={savedPin.maps_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#142D25] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#1E4337]"
+                    >
+                      <Navigation className="h-3.5 w-3.5 text-[#B9F34D]" aria-hidden="true" />
+                      Open Map Directions
+                    </a>
+                  ) : null}
+                  <button
+                    type="button"
+                    onClick={startEditingPin}
+                    className="min-h-[40px] rounded-lg border border-[#D8DED9] bg-white px-3 py-1.5 font-semibold text-[#18221D] hover:bg-[#F2F4F0] cursor-pointer"
+                  >
+                    Edit pin
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingPin}
+                    onClick={handleDeleteParkingPin}
+                    className="min-h-[40px] rounded-lg border border-[#E8C5BA] bg-white px-3 py-1.5 font-semibold text-[#7A2A18] hover:bg-[#FDF3F0] cursor-pointer disabled:opacity-50"
+                  >
+                    Remove pin
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <form onSubmit={handleSaveParkingPin} className="space-y-3 rounded-lg border border-[#E3E6E1] bg-[#FAFAF7] p-4 text-xs">
+                <div>
+                  <label htmlFor="car-pin-area" className="block font-semibold text-[#18221D]">
+                    Parking Area
+                  </label>
+                  <select
+                    id="car-pin-area"
+                    value={pinLocationId === '__custom__' ? '__custom__' : resolvedPinLocationId}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setPinLocationId(nextId);
+                      const found = parkingLocations.find((l) => l.id === nextId);
+                      if (found) setPinAreaLabel(found.zone_name);
+                      else if (nextId === '__custom__') setPinAreaLabel('');
+                    }}
+                    className="mt-1 min-h-[42px] w-full rounded-lg border border-[#D8DED9] bg-white px-3 text-xs font-medium text-[#18221D]"
+                  >
+                    {parkingLocations.map((lot) => (
+                      <option key={lot.id} value={lot.id}>
+                        {lot.zone_name} ({lot.bay_label})
+                      </option>
+                    ))}
+                    <option value="__custom__">Other / Custom Parking Area</option>
+                  </select>
+                </div>
+
+                {pinLocationId === '__custom__' || parkingLocations.length === 0 ? (
+                  <div>
+                    <label htmlFor="car-pin-custom-area" className="block font-semibold text-[#18221D]">
+                      Custom Area Name
+                    </label>
+                    <input
+                      id="car-pin-custom-area"
+                      type="text"
+                      value={pinAreaLabel}
+                      onChange={(e) => setPinAreaLabel(e.target.value)}
+                      placeholder="e.g. East Overflow Lot"
+                      className="mt-1 min-h-[42px] w-full rounded-lg border border-[#D8DED9] bg-white px-3 text-xs text-[#18221D]"
+                      required
+                    />
+                  </div>
+                ) : null}
+
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label htmlFor="car-pin-floor" className="block font-semibold text-[#18221D]">
+                      Floor
+                    </label>
+                    <input
+                      id="car-pin-floor"
+                      type="text"
+                      value={pinFloor}
+                      onChange={(e) => setPinFloor(e.target.value)}
+                      placeholder="e.g. Level 2"
+                      className="mt-1 min-h-[42px] w-full rounded-lg border border-[#D8DED9] bg-white px-2.5 text-xs text-[#18221D]"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="car-pin-zone" className="block font-semibold text-[#18221D]">
+                      Zone / Row
+                    </label>
+                    <input
+                      id="car-pin-zone"
+                      type="text"
+                      value={pinZone}
+                      onChange={(e) => setPinZone(e.target.value)}
+                      placeholder="e.g. Row B"
+                      className="mt-1 min-h-[42px] w-full rounded-lg border border-[#D8DED9] bg-white px-2.5 text-xs text-[#18221D]"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="car-pin-slot" className="block font-semibold text-[#18221D]">
+                      Slot / Pillar
+                    </label>
+                    <input
+                      id="car-pin-slot"
+                      type="text"
+                      value={pinSlot}
+                      onChange={(e) => setPinSlot(e.target.value)}
+                      placeholder="e.g. C-44"
+                      className="mt-1 min-h-[42px] w-full rounded-lg border border-[#D8DED9] bg-white px-2.5 text-xs text-[#18221D]"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label htmlFor="car-pin-notes" className="block font-semibold text-[#18221D]">
+                    Notes (Optional)
+                  </label>
+                  <input
+                    id="car-pin-notes"
+                    type="text"
+                    value={pinNotes}
+                    onChange={(e) => setPinNotes(e.target.value)}
+                    placeholder="e.g. Near West Lift & shuttle sign"
+                    className="mt-1 min-h-[42px] w-full rounded-lg border border-[#D8DED9] bg-white px-3 text-xs text-[#18221D]"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={locatingGps}
+                    onClick={handleCaptureGps}
+                    className="inline-flex min-h-[42px] items-center gap-1.5 rounded-lg border border-[#D8DED9] bg-white px-3 py-1.5 font-semibold text-[#18221D] hover:bg-[#F2F4F0] cursor-pointer disabled:opacity-50"
+                  >
+                    <MapPin className="h-3.5 w-3.5 text-[#142D25]" aria-hidden="true" />
+                    {locatingGps
+                      ? 'Reading GPS...'
+                      : pinCoords
+                        ? `GPS Attached (${pinCoords.latitude}, ${pinCoords.longitude})`
+                        : 'Save GPS Location (Optional)'}
+                  </button>
+                  {pinCoords ? (
+                    <button
+                      type="button"
+                      onClick={() => setPinCoords(null)}
+                      className="min-h-[36px] text-[11px] font-semibold text-[#7A2A18] hover:underline cursor-pointer"
+                    >
+                      Clear GPS
+                    </button>
+                  ) : null}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="submit"
+                    disabled={savingPin}
+                    className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-lg bg-[#142D25] px-4 py-2 font-bold text-white hover:bg-[#1E4337] cursor-pointer disabled:opacity-50"
+                  >
+                    {savingPin ? 'Saving pin...' : savedPin ? 'Update Car Pin' : 'Save Car Pin'}
+                  </button>
+                  {savedPin ? (
+                    <button
+                      type="button"
+                      onClick={() => setIsEditingPin(false)}
+                      className="min-h-[44px] rounded-lg border border-[#D8DED9] bg-white px-3.5 py-2 font-semibold text-[#18221D] cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  ) : null}
+                </div>
+              </form>
+            )}
           </div>
         </section>
       </div>

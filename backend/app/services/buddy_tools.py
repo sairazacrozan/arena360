@@ -20,6 +20,7 @@ from app.services import (
     buddy_action_service,
     gateflow_service,
     order_service,
+    security_policy_data,
     ticket_service,
     transport_service,
     venue_service,
@@ -84,6 +85,11 @@ class EntranceRecommendationArgs(BaseModel):
 
 class GateForecastArgs(BaseModel):
     gate_id: str = Field(..., min_length=2, max_length=64)
+
+
+class ConcessionAvailabilityArgs(BaseModel):
+    vendor_id: str | None = Field(default=None, max_length=64)
+    query: str | None = Field(default=None, max_length=80)
 
 
 class ShuttleAvailabilityArgs(BaseModel):
@@ -226,7 +232,11 @@ def _tool_search_menu_items(ctx: BuddyToolContext, args: SearchMenuItemsArgs) ->
     }
     stmt = (
         select(MenuItem)
-        .where(MenuItem.venue_id == ctx.venue.id, MenuItem.is_available.is_(True))
+        .where(
+            MenuItem.venue_id == ctx.venue.id,
+            MenuItem.is_available.is_(True),
+            MenuItem.stock_quantity > 0,
+        )
         .order_by(MenuItem.price_inr.asc(), MenuItem.name.asc())
     )
     if args.vendor_id:
@@ -267,6 +277,7 @@ def _tool_search_menu_items(ctx: BuddyToolContext, args: SearchMenuItemsArgs) ->
                 "vendor_name": vendor.name,
                 "category": item.category,
                 "price_inr": price,
+                "stock_quantity": int(item.stock_quantity),
                 "dietary_label": item.dietary_label,
                 "prep_time_mins": item.prep_time_mins,
                 "description": item.description,
@@ -802,6 +813,133 @@ def _tool_check_venue_access(ctx: BuddyToolContext, _args: EmptyArgs) -> dict[st
     }
 
 
+def _tool_get_security_and_bag_policy(ctx: BuddyToolContext, _args: EmptyArgs) -> dict[str, Any]:
+    policy = security_policy_data.get_venue_security_policy(ctx.venue.id)
+    if policy is None:
+        return {"ok": False, "error": f"No security policy found for {ctx.venue.name}."}
+
+    _upsert_card(
+        ctx,
+        BuddyRecommendationCardSchema(
+            card_type="security_policy",
+            title=policy["policy_title"],
+            subtitle=f"{policy['bag_size_limit']} · Demonstration policy",
+            badge="Clear Bag Required" if policy["clear_bag_required"] else "Bag Guide",
+            items=[
+                {"label": "Permitted", "detail": "; ".join(policy["permitted_items"][:3])},
+                {"label": "Prohibited", "detail": "; ".join(policy["prohibited_items"][:3])},
+            ],
+            cta_label="Open Pre-Entry Checklist",
+            cta_path="/gates",
+            is_simulated=True,
+        ),
+    )
+    return {"ok": True, **policy}
+
+
+def _tool_get_my_parking_pin(ctx: BuddyToolContext, _args: EmptyArgs) -> dict[str, Any]:
+    if ctx.actor.role not in ("visitor", "admin"):
+        return {
+            "ok": False,
+            "has_saved_pin": False,
+            "message": "Saved car locations are available only to the owning visitor or venue admin account.",
+        }
+    pin = transport_service.get_my_parking_pin(ctx.db, ctx.venue.id, ctx.actor)
+    if pin is None:
+        return {
+            "ok": True,
+            "venue_id": ctx.venue.id,
+            "venue_name": ctx.venue.name,
+            "has_saved_pin": False,
+            "message": f"You have not saved a parked car pin at {ctx.venue.name} yet. You can save one manually or with optional browser GPS on Shuttle & Parking.",
+            "manage_path": "/shuttle-parking",
+        }
+
+    spot_parts = [p for p in [pin.floor_level, pin.zone_label, pin.slot_number] if p]
+    spot_text = " · ".join(spot_parts) if spot_parts else "Manual area pin"
+    _upsert_card(
+        ctx,
+        BuddyRecommendationCardSchema(
+            card_type="parking_pin",
+            title=f"Saved Car Pin · {pin.area_label}",
+            subtitle=f"{spot_text}{' · GPS directions ready' if pin.has_gps_coordinates else ''}",
+            badge="Find My Car",
+            items=[
+                {"label": "Area & Spot", "detail": f"{pin.area_label} ({spot_text})"},
+                *(
+                    [{"label": "Notes", "detail": pin.notes}]
+                    if pin.notes
+                    else []
+                ),
+            ],
+            cta_label="Open in Shuttle & Parking",
+            cta_path="/shuttle-parking",
+            is_simulated=False,
+        ),
+    )
+    return {
+        "ok": True,
+        "venue_id": ctx.venue.id,
+        "venue_name": ctx.venue.name,
+        "has_saved_pin": True,
+        "pin": pin.model_dump(mode="json"),
+        "directions_guidance": (
+            f"Your car is parked at {pin.area_label} ({spot_text}). "
+            + (f"GPS directions link: {pin.maps_url}" if pin.maps_url else "Follow exit signs toward this parking area.")
+        ),
+    }
+
+
+def _tool_get_concession_availability(
+    ctx: BuddyToolContext,
+    args: ConcessionAvailabilityArgs,
+) -> dict[str, Any]:
+    vendors_resp = venue_service.list_venue_vendors(ctx.db, ctx.venue.id)
+    target_vendors = vendors_resp.vendors
+    if args.vendor_id:
+        target_vendors = [v for v in target_vendors if v.id == args.vendor_id.strip()]
+
+    q = (args.query or "").strip().lower()
+    stock_items = []
+    for vendor in target_vendors:
+        menu = venue_service.get_vendor_menu(ctx.db, vendor.id)
+        for item in menu.items:
+            if q and q not in f"{item.name} {vendor.name} {item.category}".lower():
+                continue
+            stock_items.append(
+                {
+                    "menu_item_id": item.id,
+                    "name": item.name,
+                    "vendor_id": vendor.id,
+                    "vendor_name": vendor.name,
+                    "vendor_open": vendor.is_open,
+                    "price_inr": float(item.price_inr),
+                    "stock_quantity": int(item.stock_quantity),
+                    "in_stock": bool(vendor.is_open and item.is_available and item.stock_quantity > 0),
+                }
+            )
+
+    if stock_items:
+        _upsert_card(
+            ctx,
+            BuddyRecommendationCardSchema(
+                card_type="concession_stock",
+                title=f"Live Concession Stock · {ctx.venue.name}",
+                subtitle="Cached in Redis with authoritative PostgreSQL verification at checkout",
+                badge=f"{len(stock_items)} items",
+                items=stock_items[:4],
+                cta_label="Order in SeatServe",
+                cta_path="/food",
+                is_simulated=False,
+            ),
+        )
+    return {
+        "venue_id": ctx.venue.id,
+        "venue_name": ctx.venue.name,
+        "items": stock_items,
+    }
+
+
 # --- Tool Registry ---
 
 TOOL_LABELS: dict[str, str] = {
@@ -825,6 +963,9 @@ TOOL_LABELS: dict[str, str] = {
     "prepare_shuttle_reservation": "Prepared shuttle reservation preview",
     "get_my_venue_passes": "Checked your digital passes",
     "check_venue_access": "Verified venue pass access",
+    "get_security_and_bag_policy": "Checked pre-entry bag & security rules",
+    "get_my_parking_pin": "Checked your saved car location",
+    "get_concession_availability": "Checked live concession stock",
 }
 
 SYNC_TOOL_DISPATCH: dict[str, tuple[type[BaseModel], Any]] = {
@@ -846,6 +987,9 @@ SYNC_TOOL_DISPATCH: dict[str, tuple[type[BaseModel], Any]] = {
     "get_my_shuttle_reservations": (EmptyArgs, _tool_get_my_shuttle_reservations),
     "get_my_venue_passes": (EmptyArgs, _tool_get_my_venue_passes),
     "check_venue_access": (EmptyArgs, _tool_check_venue_access),
+    "get_security_and_bag_policy": (EmptyArgs, _tool_get_security_and_bag_policy),
+    "get_my_parking_pin": (EmptyArgs, _tool_get_my_parking_pin),
+    "get_concession_availability": (ConcessionAvailabilityArgs, _tool_get_concession_availability),
 }
 
 
@@ -1021,6 +1165,27 @@ def get_gemini_tool_declarations() -> list[types.FunctionDeclaration]:
             name="check_venue_access",
             description="Check whether the signed-in visitor has a valid active pass for the selected venue and which gates it permits.",
             parameters_json_schema={"type": "object", "properties": {}},
+        ),
+        types.FunctionDeclaration(
+            name="get_security_and_bag_policy",
+            description="Get demonstration pre-entry security, bag-size, clear-bag, permitted/prohibited items, and screening guidance for the selected venue.",
+            parameters_json_schema={"type": "object", "properties": {}},
+        ),
+        types.FunctionDeclaration(
+            name="get_my_parking_pin",
+            description="Get the signed-in visitor's own saved parked car pin (floor, zone, slot, notes, and saved GPS link if any) for the selected venue.",
+            parameters_json_schema={"type": "object", "properties": {}},
+        ),
+        types.FunctionDeclaration(
+            name="get_concession_availability",
+            description="Check current concession menu stock quantities and availability across kitchens at the selected venue.",
+            parameters_json_schema={
+                "type": "object",
+                "properties": {
+                    "vendor_id": {"type": "string"},
+                    "query": {"type": "string"},
+                },
+            },
         ),
     ]
 

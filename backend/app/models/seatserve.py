@@ -53,6 +53,7 @@ class MenuItem(Base):
         ),
         CheckConstraint("price_inr >= 0", name="ck_menu_price_nonneg"),
         CheckConstraint("prep_time_mins >= 1", name="ck_menu_prep_pos"),
+        CheckConstraint("stock_quantity >= 0", name="ck_menu_stock_nonneg"),
         Index("ix_menu_items_vendor_category", "vendor_id", "category"),
     )
 
@@ -67,6 +68,7 @@ class MenuItem(Base):
     image_key: Mapped[str] = mapped_column(String(64), nullable=False, default="food-bowl-wrap")
     description: Mapped[str] = mapped_column(Text, nullable=False)
     is_available: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    stock_quantity: Mapped[int] = mapped_column(Integer, nullable=False, default=40)
     is_demo: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
 

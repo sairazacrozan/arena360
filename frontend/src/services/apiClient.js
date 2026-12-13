@@ -460,4 +460,42 @@ export const apiClient = {
       token,
     });
   },
+  getVenueSecurityPolicy(venueId) {
+    return requestJson(`/api/venues/${encodeURIComponent(venueId)}/security-policy`);
+  },
+  getMyParkingPin(venueId, token) {
+    return requestJson(`/api/venues/${encodeURIComponent(venueId)}/parking-pin`, { token });
+  },
+  saveMyParkingPin(venueId, payload, token) {
+    return requestJson(`/api/venues/${encodeURIComponent(venueId)}/parking-pin`, {
+      method: 'PUT',
+      body: payload,
+      token,
+    });
+  },
+  deleteMyParkingPin(venueId, token) {
+    return requestJson(`/api/venues/${encodeURIComponent(venueId)}/parking-pin`, {
+      method: 'DELETE',
+      token,
+    });
+  },
+  getVendorMenuManage(vendorId, token) {
+    return requestJson(`/api/vendors/${encodeURIComponent(vendorId)}/menu/manage`, { token });
+  },
+  updateVendorMenuItem(vendorId, itemId, payload, token) {
+    return requestJson(
+      `/api/vendors/${encodeURIComponent(vendorId)}/menu/${encodeURIComponent(itemId)}`,
+      {
+        method: 'PATCH',
+        body: payload,
+        token,
+      }
+    );
+  },
+  getAdminTicketThroughput(venueId, token) {
+    return requestJson(
+      `/api/admin/venues/${encodeURIComponent(venueId)}/ticket-throughput`,
+      { token }
+    );
+  },
 };

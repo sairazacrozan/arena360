@@ -16,13 +16,14 @@ from app.models.seatserve import (
     OrderItem,
     Vendor,
 )
-from app.models.shared import RefreshSession, User, Venue
-from app.models.transportation import ParkingLocation, Shuttle, ShuttleReservation
+from app.models.shared import OutboxEvent, RefreshSession, User, Venue
+from app.models.transportation import ParkingLocation, ParkingPin, Shuttle, ShuttleReservation
 
 __all__ = [
     "Venue",
     "User",
     "RefreshSession",
+    "OutboxEvent",
     "EntranceGate",
     "GateQueueSnapshot",
     "GateRedistributionAllocation",
@@ -40,4 +41,5 @@ __all__ = [
     "Shuttle",
     "ShuttleReservation",
     "ParkingLocation",
+    "ParkingPin",
 ]

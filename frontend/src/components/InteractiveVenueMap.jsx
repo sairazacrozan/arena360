@@ -26,7 +26,7 @@ function getPinColors(status, isSelected, isStale = false) {
   return { fill: '#FDF3F0', stroke: '#B54B34', text: '#7A2A18' };
 }
 
-export default function InteractiveVenueMap({ venue }) {
+export default function InteractiveVenueMap({ venue, savedParkingPin = null }) {
   const recommended = getRecommendedEntrance(venue);
   const [selectedByVenue, setSelectedByVenue] = useState({});
   const selectedId = selectedByVenue[venue.id] || recommended.id;
@@ -252,6 +252,19 @@ export default function InteractiveVenueMap({ venue }) {
           <p className="mt-4 border-t border-[#E3E6E1] pt-3 text-xs text-[#46534D]">
             Sample venue layout — tap any entrance above or in the list below.
           </p>
+          {savedParkingPin ? (
+            <div className="mt-2 rounded-lg border border-[#C9DEC3] bg-[#F1FCE0] px-3 py-2 text-xs text-[#142D25]">
+              <p className="font-semibold">
+                Saved Car Pin: {savedParkingPin.area_label}
+              </p>
+              <p className="mt-0.5 text-[11px] text-[#35433D]">
+                {[savedParkingPin.floor_level, savedParkingPin.zone_label, savedParkingPin.slot_number]
+                  .filter(Boolean)
+                  .join(' · ') || 'Personal manual location pin'}
+                {savedParkingPin.maps_url ? ' · GPS directions saved' : ''}
+              </p>
+            </div>
+          ) : null}
         </div>
       </div>
     </div>

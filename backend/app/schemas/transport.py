@@ -1,5 +1,6 @@
 from datetime import datetime
-from pydantic import BaseModel, ConfigDict, Field
+from typing import Literal
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class ShuttleDetailSchema(BaseModel):
@@ -199,3 +200,50 @@ class AdminTransportOverviewResponse(BaseModel):
     total_parking_available: int
     total_parking_capacity: int
     telemetry_notice: str
+
+
+class ParkingPinUpsertRequest(BaseModel):
+    parking_location_id: str | None = Field(default=None, max_length=64)
+    area_label: str = Field(..., min_length=2, max_length=140)
+    floor_level: str = Field(default="", max_length=48)
+    zone_label: str = Field(default="", max_length=64)
+    slot_number: str = Field(default="", max_length=48)
+    notes: str = Field(default="", max_length=280)
+    latitude: float | None = Field(default=None, ge=-90.0, le=90.0)
+    longitude: float | None = Field(default=None, ge=-180.0, le=180.0)
+    gps_accuracy_meters: float | None = Field(default=None, ge=0.0, le=50000.0)
+    location_source: Literal["manual", "browser_gps"] = "manual"
+
+    @model_validator(mode="after")
+    def _validate_coordinates_pair(self):
+        has_lat = self.latitude is not None
+        has_lng = self.longitude is not None
+        if has_lat != has_lng:
+            raise ValueError("Both latitude and longitude are required when saving GPS coordinates.")
+        if self.location_source == "browser_gps" and not (has_lat and has_lng):
+            raise ValueError("Browser GPS source requires valid latitude and longitude coordinates.")
+        return self
+
+
+class ParkingPinSchema(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    venue_id: str
+    user_id: str
+    parking_location_id: str | None = None
+    area_label: str
+    floor_level: str
+    zone_label: str
+    slot_number: str
+    notes: str
+    latitude: float | None = None
+    longitude: float | None = None
+    gps_accuracy_meters: float | None = None
+    location_source: str
+    has_gps_coordinates: bool
+    maps_url: str | None = None
+    is_reservation: bool = False
+    pin_notice: str = "Personal saved parking pin (not a parking space reservation)."
+    created_at: datetime
+    updated_at: datetime
