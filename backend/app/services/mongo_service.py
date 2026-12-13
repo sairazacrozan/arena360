@@ -17,12 +17,14 @@ COLLECTION_OPERATIONAL_EVENTS = "operational_events"
 COLLECTION_GATE_TELEMETRY = "gate_telemetry"
 COLLECTION_ORDER_EVENTS = "order_events"
 COLLECTION_TRANSPORT_EVENTS = "transport_events"
+COLLECTION_AI_CONVERSATIONS = "ai_conversations"
 
 ALL_COLLECTIONS = (
     COLLECTION_OPERATIONAL_EVENTS,
     COLLECTION_GATE_TELEMETRY,
     COLLECTION_ORDER_EVENTS,
     COLLECTION_TRANSPORT_EVENTS,
+    COLLECTION_AI_CONVERSATIONS,
 )
 
 FORBIDDEN_METADATA_KEYS = frozenset(
@@ -234,6 +236,20 @@ async def ensure_indexes() -> bool:
             timeout=timeout_s,
         )
 
+        conv_col = db[COLLECTION_AI_CONVERSATIONS]
+        await asyncio.wait_for(
+            conv_col.create_index("conversation_id", unique=True, name="uq_conversation_id"),
+            timeout=timeout_s,
+        )
+        await asyncio.wait_for(
+            conv_col.create_index([("user_id", 1), ("updated_at", -1)], name="ix_ai_conv_user_updated"),
+            timeout=timeout_s,
+        )
+        await asyncio.wait_for(
+            conv_col.create_index("expires_at", expireAfterSeconds=0, name="ttl_ai_conversations"),
+            timeout=timeout_s,
+        )
+
         if _override_db is None:
             _indexes_ready_loops.add(id(asyncio.get_running_loop()))
         _mark_healthy()
@@ -398,3 +414,33 @@ def sync_record_event(**kwargs: Any) -> bool:
         return False
     ok, result = run_coro_sync(record_event(**kwargs), timeout=_get_timeout_seconds() + 0.5)
     return bool(ok and result)
+
+
+def is_mongo_ready() -> bool:
+    return _is_configured() and not _in_backoff()
+
+
+def mark_mongo_unavailable(exc: Exception) -> None:
+    _mark_failure(exc)
+
+
+def mark_mongo_healthy() -> None:
+    _mark_healthy()
+
+
+def get_mongo_timeout_seconds() -> float:
+    return _get_timeout_seconds()
+
+
+async def get_active_database() -> Any | None:
+    """Return active MongoDB database if configured and not in failure backoff."""
+    if not _is_configured() or _in_backoff():
+        return None
+    db = await _get_db()
+    if db is not None and _override_db is None:
+        loop_id = id(asyncio.get_running_loop())
+        if loop_id not in _indexes_ready_loops:
+            await ensure_indexes()
+            if _in_backoff():
+                return None
+    return db

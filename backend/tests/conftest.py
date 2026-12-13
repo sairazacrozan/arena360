@@ -15,6 +15,8 @@ os.environ.setdefault("UPSTASH_REDIS_REST_TOKEN", "")
 os.environ.setdefault("MONGODB_URI", "")
 
 from app.database import Base  # noqa: E402
+from app.services.buddy_memory_service import reset_buddy_memory_state  # noqa: E402
+from app.services.gemini_provider import reset_gemini_provider  # noqa: E402
 from app.services.mongo_service import reset_mongo_state  # noqa: E402
 from app.services.redis_service import reset_redis_state  # noqa: E402
 from seed import seed_database  # noqa: E402
@@ -24,9 +26,13 @@ from seed import seed_database  # noqa: E402
 def _reset_realtime_infra_between_tests():
     reset_redis_state()
     reset_mongo_state()
+    reset_buddy_memory_state()
+    reset_gemini_provider()
     yield
     reset_redis_state()
     reset_mongo_state()
+    reset_buddy_memory_state()
+    reset_gemini_provider()
 
 
 def enable_sqlite_foreign_keys(dbapi_connection, _connection_record):

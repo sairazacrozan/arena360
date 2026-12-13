@@ -2,7 +2,7 @@
 from datetime import datetime, timedelta, timezone
 import uuid
 from fastapi import HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from app.config import get_settings
@@ -452,7 +452,22 @@ def create_shuttle_reservation(
             ),
         )
 
-    shuttle.seats_remaining -= payload.seats_reserved
+    # Atomic conditional seat decrement protects against overbooking across both PostgreSQL & SQLite
+    dec_result = db.execute(
+        update(Shuttle)
+        .where(
+            Shuttle.id == shuttle.id,
+            Shuttle.seats_remaining >= payload.seats_reserved,
+        )
+        .values(seats_remaining=Shuttle.seats_remaining - payload.seats_reserved)
+    )
+    if dec_result.rowcount != 1:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Not enough remaining seats on {shuttle.route_name}.",
+        )
+    db.refresh(shuttle)
     _recompute_shuttle_capacity_status(shuttle)
 
     venue_prefix = "".join(ch for ch in venue.id.upper() if ch.isalpha())[:3] or "VNU"

@@ -23,6 +23,7 @@ _loop_clients: dict[int, Redis] = {}
 _backoff_until: float = 0.0
 _last_error: str | None = None
 _in_memory_ws_tickets: dict[str, tuple[float, dict[str, Any]]] = {}
+_buddy_rate_fallback: dict[str, list[float]] = {}
 
 
 def set_redis_client_for_tests(client: Any | None) -> None:
@@ -40,6 +41,7 @@ def reset_redis_state() -> None:
     _backoff_until = 0.0
     _last_error = None
     _in_memory_ws_tickets.clear()
+    _buddy_rate_fallback.clear()
 
 
 def namespaced_key(key: str) -> str:
@@ -380,3 +382,99 @@ def sync_record_login_failure(rate_key: str) -> int | None:
 def sync_reset_login_rate_limit(rate_key: str) -> None:
     settings = get_settings()
     run_coro_sync(reset_login_rate_limit(rate_key), timeout=settings.redis_timeout_seconds)
+
+
+# --- Arena Buddy per-user rate limiting & single-use pending actions ---
+
+async def check_and_increment_buddy_rate_limit(user_id: str) -> tuple[bool, int]:
+    """Enforce per-user AI chat rate limit in Redis with safe in-memory fallback."""
+    settings = get_settings()
+    limit = max(1, int(settings.buddy_rate_limit_requests))
+    window = max(5, int(settings.buddy_rate_limit_window_seconds))
+    hashed = _hash_identifier(user_id)
+
+    if _is_configured() and not _in_backoff():
+        redis_key = namespaced_key(f"ratelimit:buddy:{hashed}")
+        try:
+            client = await _get_client()
+            if client is not None:
+                count = int(
+                    await asyncio.wait_for(client.incr(redis_key), timeout=settings.redis_timeout_seconds)
+                )
+                if count == 1:
+                    await asyncio.wait_for(
+                        client.expire(redis_key, window),
+                        timeout=settings.redis_timeout_seconds,
+                    )
+                _mark_healthy()
+                return (count <= limit), max(0, limit - count)
+        except Exception as exc:
+            _mark_failure(exc)
+
+    now = time.monotonic()
+    bucket = [ts for ts in _buddy_rate_fallback.get(hashed, []) if now - ts < window]
+    bucket.append(now)
+    _buddy_rate_fallback[hashed] = bucket
+    count = len(bucket)
+    return (count <= limit), max(0, limit - count)
+
+
+def can_persist_secure_actions() -> bool:
+    """Transactional AI confirmation requires active Redis storage for TTL & replay safety."""
+    return _is_configured() and not _in_backoff()
+
+
+async def store_buddy_action(
+    action_id: str,
+    payload: dict[str, Any],
+    ttl_seconds: int | None = None,
+) -> bool:
+    """Persist pending AI action exclusively in Redis with bounded TTL (no unsafe fallback)."""
+    if not _is_configured() or _in_backoff():
+        return False
+    settings = get_settings()
+    ttl = max(30, int(ttl_seconds or settings.buddy_action_ttl_seconds))
+    return await set_json(f"buddy_action:{action_id}", payload, ttl_seconds=ttl)
+
+
+async def get_buddy_action(action_id: str) -> dict[str, Any] | None:
+    """Read pending AI action without consuming it (used for ownership check)."""
+    if not action_id or not _is_configured() or _in_backoff():
+        return None
+    data = await get_json(f"buddy_action:{action_id}")
+    return data if isinstance(data, dict) else None
+
+
+async def consume_buddy_action(action_id: str) -> dict[str, Any] | None:
+    """Atomically retrieve and delete pending AI action to enforce single-use replay protection."""
+    if not action_id or not _is_configured() or _in_backoff():
+        return None
+    settings = get_settings()
+    redis_key = namespaced_key(f"buddy_action:{action_id}")
+    try:
+        client = await _get_client()
+        if client is None:
+            return None
+        try:
+            raw = await asyncio.wait_for(
+                client.getdel(redis_key),
+                timeout=settings.redis_timeout_seconds,
+            )
+        except AttributeError:
+            raw = await asyncio.wait_for(client.get(redis_key), timeout=settings.redis_timeout_seconds)
+            if raw is not None:
+                await asyncio.wait_for(client.delete(redis_key), timeout=settings.redis_timeout_seconds)
+        _mark_healthy()
+        if raw is None:
+            return None
+        return raw if isinstance(raw, dict) else json.loads(raw)
+    except Exception as exc:
+        _mark_failure(exc)
+        return None
+
+
+async def delete_buddy_action(action_id: str) -> bool:
+    """Delete pending AI action when cancelled."""
+    if not action_id or not _is_configured() or _in_backoff():
+        return False
+    return (await delete_keys(f"buddy_action:{action_id}")) > 0

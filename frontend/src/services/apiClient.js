@@ -87,6 +87,10 @@ async function requestJson(path, options = {}) {
       throw new ApiClientError(detail, response.status);
     }
 
+    if (response.status === 204) {
+      return null;
+    }
+
     return await response.json();
   } catch (err) {
     if (err?.name === 'AbortError') {
@@ -421,5 +425,39 @@ export const apiClient = {
     }
     const resolvedBase = (base || 'http://127.0.0.1:8000').replace(/^http/i, 'ws');
     return `${resolvedBase}/api/ws?${params.toString()}`;
+  },
+  buddyChat(payload, token) {
+    return requestJson('/api/buddy/chat', {
+      method: 'POST',
+      body: payload,
+      token,
+    });
+  },
+  listBuddyConversations(venueId = null, token) {
+    const qs = venueId ? `?venue_id=${encodeURIComponent(venueId)}` : '';
+    return requestJson(`/api/buddy/conversations${qs}`, { token });
+  },
+  getBuddyConversation(conversationId, token) {
+    return requestJson(`/api/buddy/conversations/${encodeURIComponent(conversationId)}`, {
+      token,
+    });
+  },
+  deleteBuddyConversation(conversationId, token) {
+    return requestJson(`/api/buddy/conversations/${encodeURIComponent(conversationId)}`, {
+      method: 'DELETE',
+      token,
+    });
+  },
+  confirmBuddyAction(actionId, token) {
+    return requestJson(`/api/buddy/actions/${encodeURIComponent(actionId)}/confirm`, {
+      method: 'POST',
+      token,
+    });
+  },
+  cancelBuddyAction(actionId, token) {
+    return requestJson(`/api/buddy/actions/${encodeURIComponent(actionId)}/cancel`, {
+      method: 'POST',
+      token,
+    });
   },
 };

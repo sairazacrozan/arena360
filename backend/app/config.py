@@ -51,6 +51,16 @@ class Settings(BaseSettings):
     mongo_timeout_ms: int = 3000
     mongo_telemetry_retention_seconds: int = 86400
     ws_ticket_ttl_seconds: int = 30
+    gemini_api_key: str | None = None
+    gemini_model: str = "gemini-3.5-flash-lite"
+    gemini_timeout_seconds: float = 20.0
+    gemini_max_retries: int = 2
+    buddy_max_history_messages: int = 16
+    buddy_max_tool_rounds: int = 6
+    buddy_rate_limit_requests: int = 20
+    buddy_rate_limit_window_seconds: int = 60
+    buddy_action_ttl_seconds: int = 300
+    mongo_conversations_retention_seconds: int = 604800
 
     @property
     def effective_jwt_secret(self) -> str:

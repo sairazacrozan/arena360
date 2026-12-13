@@ -11,6 +11,7 @@ Spend less time in queues and more time enjoying your day across stadiums, water
 2. **GateFlow** — Deterministic entrance queue estimation, 5/15/30-minute heuristic congestion forecasting, ticket- and accessibility-aware entrance recommendations, bounded crowd redistribution, and operations alerting.
 3. **Shuttle & Parking** — GateFlow-aligned post-event shuttle seat reservations, occupancy-aware parking recommendations, and operator fleet controls.
 4. **Digital Venue Passes & RBAC** — Argon2id + short-lived JWT authentication, HttpOnly refresh cookie rotation with CSRF protection, single-use opaque QR validation, and multi-venue visitor exploration.
+5. **Arena Buddy AI (Milestone 8)** — Google Gemini Flash (`google-genai`) agentic venue companion with 20 allowlisted service tools, MongoDB `ai_conversations` history, Redis replay-protected two-step transaction confirmation, and deterministic fallback.
 
 ---
 
@@ -114,4 +115,49 @@ Open `http://localhost:5173`.
 
 - **Graceful Degradation**: If Upstash Redis or MongoDB Atlas is disabled, misconfigured, or experiencing network timeouts, ARENA360 uses circuit breakers (`15s` Redis, `30s` MongoDB) and in-memory fallbacks so Neon PostgreSQL transactions, authentication, SeatServe checkout, GateFlow recommendations, and shuttle bookings keep operating normally.
 - **Single-Process WebSocket Delivery**: `WebSocketEventManager` stores active sockets in-process for hackathon MVP deployment (`uvicorn` with 1 worker). Running multiple backend worker processes would require adding Redis Pub/Sub fan-out between workers.
-- **Demonstration Data Scope**: Venue catalogs, queue telemetry ticks, simulated parking occupancy, and demonstration checkout/passes are synthetic hackathon datasets, not live venue sensor hardware or real payment gateways. Arena Buddy AI integration and legacy integrations remain outside Milestone 7 scope.
+- **Demonstration Data Scope**: Venue catalogs, queue telemetry ticks, simulated parking occupancy, and demonstration checkout/passes are synthetic hackathon datasets, not live venue sensor hardware or real payment gateways.
+
+---
+
+## Arena Buddy Agentic AI Architecture (Milestone 8)
+
+Arena Buddy uses the official `google-genai` Python SDK (`GEMINI_MODEL=gemini-3.5-flash-lite` by default) with bounded async execution, native Gemini function calling, and strict zero-trust server validation.
+
+### Gemini Configuration (`backend/.env`)
+
+```env
+GEMINI_API_KEY=replace-with-your-gemini-api-key
+GEMINI_MODEL=gemini-3.5-flash-lite
+GEMINI_TIMEOUT_SECONDS=20.0
+GEMINI_MAX_RETRIES=2
+BUDDY_MAX_HISTORY_MESSAGES=16
+BUDDY_MAX_TOOL_ROUNDS=6
+BUDDY_RATE_LIMIT_REQUESTS=20
+BUDDY_RATE_LIMIT_WINDOW_SECONDS=60
+BUDDY_ACTION_TTL_SECONDS=300
+MONGO_CONVERSATIONS_RETENTION_SECONDS=604800
+```
+
+### Available AI Tools (20 Allowlisted Tools)
+
+- **Venue intelligence**: `get_venue_details`, `get_venue_facilities`, `get_venue_accessibility`
+- **SeatServe intelligence**: `search_menu_items`, `get_available_vendors`, `get_delivery_locations`, `get_my_orders`, `get_order_status`, `prepare_food_order`
+- **GateFlow intelligence**: `get_gate_conditions`, `recommend_entrance`, `get_queue_forecast`
+- **Transport intelligence**: `get_shuttle_routes`, `get_shuttle_availability`, `recommend_shuttle`, `recommend_parking`, `get_my_shuttle_reservations`, `prepare_shuttle_reservation`
+- **Digital passes**: `get_my_venue_passes`, `check_venue_access`
+
+### Agentic Workflow & Two-Step Confirmation
+
+1. `POST /api/buddy/chat` enforces per-user Redis rate limiting (`20` requests / `60s`), loads user-owned conversation history, builds dynamic venue-aware system instructions, and executes up to `6` Gemini function-calling rounds.
+2. Read tools delegate strictly to existing ARENA360 services (`venue_service`, `order_service`, `gateflow_service`, `transport_service`, `ticket_service`) scoped to the authenticated actor (`actor.user_id` and selected venue).
+3. Transactional tools (`prepare_food_order`, `prepare_shuttle_reservation`) NEVER mutate PostgreSQL directly. Instead, they validate availability/prices on the server and store a single-use pending action in Redis (`300s` TTL).
+4. The frontend displays an itemized preview card with explicit **Confirm** (`POST /api/buddy/actions/{id}/confirm`) and **Cancel** (`POST /api/buddy/actions/{id}/cancel`) buttons.
+5. On confirmation, the backend verifies action ownership, atomically consumes (`GETDEL`) the Redis action to prevent replay attacks, revalidates live PostgreSQL availability/prices, and executes through `order_service.create_checkout` or `transport_service.create_shuttle_reservation`.
+
+### Conversation Storage, Security, & Fallback Behavior
+
+- **MongoDB `ai_conversations`**: Stores user-scoped threads (`user_id`, `conversation_id`, messages, sanitized tool execution badges, recommendation cards) with a TTL retention index (`7` days default). Cross-user read/delete/continue requests return HTTP `403`. When MongoDB is offline, conversations continue via bounded in-memory session storage.
+- **Security Controls**: Tool arguments are validated via Pydantic schemas; non-allowlisted tools are blocked; SQL/shell/external URL tools do not exist; raw QR tokens (`qr_token`), passwords, and JWTs are excluded from LLM context and stored logs.
+- **Deterministic Fallback**: On Gemini quota exhaustion (`429`), invalid key, timeout, or upstream unavailability, Arena Buddy automatically switches to rule-based read-only retrieval against live ARENA360 services and labels the response clearly (`provider_mode="fallback"`).
+- **Redis Action Protection**: If Redis is offline, transactional AI staging/confirmation is disabled safely and Arena Buddy directs visitors to `/food` or `/shuttle-parking`.
+

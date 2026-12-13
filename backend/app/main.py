@@ -4,6 +4,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.config import get_settings
 from app.routes.auth import router as auth_router
+from app.routes.buddy import router as buddy_router
 from app.routes.gateflow import router as gateflow_router
 from app.routes.health import router as health_router
 from app.routes.orders import router as orders_router
@@ -58,3 +59,4 @@ app.include_router(gateflow_router)
 app.include_router(tickets_router)
 app.include_router(transport_router)
 app.include_router(ws_router)
+app.include_router(buddy_router)
