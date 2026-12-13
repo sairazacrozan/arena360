@@ -14,6 +14,7 @@ import { Link } from 'react-router-dom';
 import PageHeader from '../components/PageHeader';
 import VenueSelector from '../components/VenueSelector';
 import { useAuth } from '../hooks/useAuth';
+import { useRealtime, useRealtimeEvents } from '../hooks/useRealtime';
 import { useVenue } from '../hooks/useVenue';
 import { apiClient } from '../services/apiClient';
 import { formatCurrency } from '../utils/formatters';
@@ -173,25 +174,34 @@ export default function RunnerOperationsPage() {
     [runners, activeRunnerId]
   );
 
-  const loadDeliveries = useCallback(async () => {
-    if (!isRunnerAuthorized || !accessToken || !activeRunnerId) return;
-    setIsLoadingDeliveries(true);
-    setErrorMessage('');
-    try {
-      const response = await apiClient.listRunnerDeliveries(activeRunnerId, accessToken);
-      setDeliveriesData(response);
-    } catch (err) {
-      if (err?.status === 401) {
-        handleUnauthorized();
-        return;
+  const loadDeliveries = useCallback(
+    async ({ silent = false } = {}) => {
+      if (!isRunnerAuthorized || !accessToken || !activeRunnerId) return;
+      if (!silent) {
+        setIsLoadingDeliveries(true);
       }
-      setErrorMessage(
-        err?.message || 'Unable to load assigned deliveries right now.'
-      );
-    } finally {
-      setIsLoadingDeliveries(false);
-    }
-  }, [isRunnerAuthorized, accessToken, activeRunnerId, handleUnauthorized]);
+      setErrorMessage('');
+      try {
+        const response = await apiClient.listRunnerDeliveries(activeRunnerId, accessToken);
+        setDeliveriesData(response);
+      } catch (err) {
+        if (err?.status === 401) {
+          handleUnauthorized();
+          return;
+        }
+        setErrorMessage(
+          err?.message || 'Unable to load assigned deliveries right now.'
+        );
+      } finally {
+        if (!silent) {
+          setIsLoadingDeliveries(false);
+        }
+      }
+    },
+    [isRunnerAuthorized, accessToken, activeRunnerId, handleUnauthorized]
+  );
+
+  const { isLive } = useRealtime();
 
   useEffect(() => {
     if (!isRunnerAuthorized) return undefined;
@@ -200,6 +210,20 @@ export default function RunnerOperationsPage() {
     }, 0);
     return () => window.clearTimeout(timer);
   }, [isRunnerAuthorized, loadDeliveries]);
+
+  useRealtimeEvents(['order.status_changed'], () => {
+    if (isRunnerAuthorized) {
+      loadDeliveries({ silent: true });
+    }
+  });
+
+  useEffect(() => {
+    if (!isRunnerAuthorized || isLive) return undefined;
+    const pollTimer = window.setInterval(() => {
+      loadDeliveries({ silent: true });
+    }, 10000);
+    return () => window.clearInterval(pollTimer);
+  }, [isRunnerAuthorized, isLive, loadDeliveries]);
 
   const handleUpdateDeliveryStatus = async (deliveryId, nextStatus) => {
     if (!accessToken || !activeRunnerId || busyDeliveryId) return;

@@ -36,6 +36,7 @@ import StatCard from '../components/StatCard';
 import StatusPill from '../components/StatusPill';
 import VenueSelector from '../components/VenueSelector';
 import { useAuth } from '../hooks/useAuth';
+import { useRealtime, useRealtimeEvents } from '../hooks/useRealtime';
 import { useVenue } from '../hooks/useVenue';
 import { apiClient } from '../services/apiClient';
 import { formatNumber } from '../utils/formatters';
@@ -150,18 +151,43 @@ export default function AdminCommandCenterPage() {
     [venueId, isAdminAuthorized, accessToken, adminVenueId, selectedVenueName, handleUnauthorized]
   );
 
+  const { isLive } = useRealtime();
+
   useEffect(() => {
     const startTimer = window.setTimeout(() => {
       loadAdminGateFlow();
     }, 0);
+    return () => {
+      window.clearTimeout(startTimer);
+    };
+  }, [loadAdminGateFlow]);
+
+  useRealtimeEvents(
+    [
+      'gate.telemetry_updated',
+      'gate.congestion_changed',
+      'gate.alert_created',
+      'shuttle.availability_changed',
+      'shuttle.reservation_created',
+      'shuttle.reservation_cancelled',
+      'parking.occupancy_changed',
+      'order.created',
+      'order.status_changed',
+    ],
+    () => {
+      loadAdminGateFlow({ silent: true });
+    }
+  );
+
+  useEffect(() => {
+    if (isLive) return undefined;
     const pollTimer = window.setInterval(() => {
       loadAdminGateFlow({ silent: true });
     }, 10000);
     return () => {
-      window.clearTimeout(startTimer);
       window.clearInterval(pollTimer);
     };
-  }, [loadAdminGateFlow]);
+  }, [isLive, loadAdminGateFlow]);
 
   const gates = useMemo(() => gateFlow?.gates || [], [gateFlow]);
 

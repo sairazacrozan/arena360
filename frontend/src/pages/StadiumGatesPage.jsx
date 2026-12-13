@@ -32,6 +32,7 @@ import StatusPill from '../components/StatusPill';
 import TicketValidationCard from '../components/TicketValidationCard';
 import VenueSelector from '../components/VenueSelector';
 import { useAuth } from '../hooks/useAuth';
+import { useRealtime, useRealtimeEvents } from '../hooks/useRealtime';
 import { useVenue } from '../hooks/useVenue';
 import { apiClient } from '../services/apiClient';
 
@@ -113,19 +114,45 @@ export default function StadiumGatesPage() {
     [venueId, visitorId, visitorToken, requireAccessible, partySize]
   );
 
-  // Initial fetch (deferred to avoid synchronous setState in effect) + 10s polling
+  const { isLive } = useRealtime();
+
+  // Initial load & live/reconnect catch-up
   useEffect(() => {
     const startTimer = window.setTimeout(() => {
       fetchGateFlowData();
     }, 0);
+    return () => {
+      window.clearTimeout(startTimer);
+    };
+  }, [fetchGateFlowData]);
+
+  // Real-time GateFlow updates over WebSockets
+  useRealtimeEvents(
+    ['gate.telemetry_updated', 'gate.congestion_changed', 'gate.alert_created'],
+    () => {
+      fetchGateFlowData({ silent: true });
+    }
+  );
+
+  // Sync missed updates upon WebSocket connection recovery
+  useEffect(() => {
+    if (!isLive) return undefined;
+    const timer = window.setTimeout(() => {
+      fetchGateFlowData({ silent: true });
+    }, 50);
+    return () => window.clearTimeout(timer);
+  }, [isLive, fetchGateFlowData]);
+
+  // Fallback 10s REST polling when WebSockets disconnect or in guest mode
+  useEffect(() => {
+    if (isLive) return undefined;
     const pollTimer = window.setInterval(() => {
       fetchGateFlowData({ silent: true });
     }, 10000);
     return () => {
-      window.clearTimeout(startTimer);
       window.clearInterval(pollTimer);
     };
-  }, [fetchGateFlowData]);
+  }, [isLive, fetchGateFlowData]);
 
   const handleReserveRoute = async () => {
     if (!venueId || isReserving) return;

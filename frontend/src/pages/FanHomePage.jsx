@@ -24,6 +24,7 @@ import StatusPill from '../components/StatusPill';
 import TicketCard from '../components/TicketCard';
 import VenueSelector from '../components/VenueSelector';
 import { useAuth } from '../hooks/useAuth';
+import { useRealtime, useRealtimeEvents } from '../hooks/useRealtime';
 import { useVenue } from '../hooks/useVenue';
 import { apiClient } from '../services/apiClient';
 import {
@@ -112,8 +113,17 @@ export default function FanHomePage() {
     return () => window.clearTimeout(timer);
   }, [loadLatestOrder, loadPrimaryPass]);
 
+  const { isLive } = useRealtime();
+
+  useRealtimeEvents(['order.created', 'order.status_changed'], () => {
+    if (isAuthenticated) {
+      loadLatestOrder();
+    }
+  });
+
   useEffect(() => {
     if (
+      isLive ||
       !latestOrder ||
       latestOrder.status === 'delivered' ||
       latestOrder.status === 'cancelled'
@@ -122,7 +132,7 @@ export default function FanHomePage() {
     }
     const timer = window.setInterval(loadLatestOrder, 10000);
     return () => window.clearInterval(timer);
-  }, [latestOrder, loadLatestOrder]);
+  }, [isLive, latestOrder, loadLatestOrder]);
 
   const recommendedEntrance = getRecommendedEntrance(selectedVenue);
   const accessibleEntrance = getAccessibleEntrance(selectedVenue);

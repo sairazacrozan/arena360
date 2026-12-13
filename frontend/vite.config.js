@@ -11,6 +11,7 @@ export default defineConfig({
       '/api': {
         target: apiProxyTarget,
         changeOrigin: true,
+        ws: true,
       },
       '/health': {
         target: apiProxyTarget,
@@ -23,6 +24,7 @@ export default defineConfig({
       '/api': {
         target: apiProxyTarget,
         changeOrigin: true,
+        ws: true,
       },
       '/health': {
         target: apiProxyTarget,

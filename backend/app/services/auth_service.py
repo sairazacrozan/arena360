@@ -224,18 +224,29 @@ def login_user(
     payload: LoginRequest,
     client_ip: str = "local",
 ) -> tuple[AuthTokenResponse, str]:
+    from app.services import redis_service
+
     email = _normalize_email(payload.email)
     limiter_key = f"{email}:{client_ip}"
-    _login_limiter.check(limiter_key)
+    redis_blocked = redis_service.sync_check_login_rate_limit(limiter_key)
+    if redis_blocked is True:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed login attempts. Please wait a few minutes before trying again.",
+        )
+    if redis_blocked is None:
+        _login_limiter.check(limiter_key)
 
     user = db.scalar(select(User).where(User.email == email))
     if user is None or not user.is_active or not verify_password(payload.password, user.password_hash):
+        redis_service.sync_record_login_failure(limiter_key)
         _login_limiter.record_failure(limiter_key)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password.",
         )
 
+    redis_service.sync_reset_login_rate_limit(limiter_key)
     _login_limiter.reset(limiter_key)
     user.last_login_at = _utc_now()
     return _issue_session_tokens(db, user)

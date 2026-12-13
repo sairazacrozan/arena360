@@ -1,6 +1,8 @@
 from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from app.config import get_settings
+from app.services import redis_service
 from app.models import (
     CongestionAlert,
     DeliveryLocation,
@@ -106,8 +108,17 @@ def _build_gate_schemas(db: Session, venue_id: str) -> tuple[list[EntranceGateSc
 
 
 def list_venues(db: Session) -> list[VenueSummarySchema]:
+    cached = redis_service.sync_get_json("venues:list")
+    if isinstance(cached, list):
+        return [VenueSummarySchema.model_validate(item) for item in cached]
     venues = list(db.scalars(select(Venue).order_by(Venue.name.asc())))
-    return [VenueSummarySchema.model_validate(v) for v in venues]
+    result = [VenueSummarySchema.model_validate(v) for v in venues]
+    redis_service.sync_set_json(
+        "venues:list",
+        [item.model_dump(mode="json") for item in result],
+        get_settings().redis_venue_cache_ttl_seconds,
+    )
+    return result
 
 
 def get_venue_detail(db: Session, venue_id: str) -> VenueDetailSchema:
@@ -167,17 +178,31 @@ def get_venue_detail(db: Session, venue_id: str) -> VenueDetailSchema:
 
 
 def list_venue_gates(db: Session, venue_id: str) -> VenueGatesResponse:
+    cache_key = f"venues:{venue_id}:gates"
+    cached = redis_service.sync_get_json(cache_key)
+    if isinstance(cached, dict):
+        return VenueGatesResponse.model_validate(cached)
     _get_venue_or_404(db, venue_id)
     gates, recommended_id, accessible_id = _build_gate_schemas(db, venue_id)
-    return VenueGatesResponse(
+    result = VenueGatesResponse(
         venue_id=venue_id,
         recommended_gate_id=recommended_id,
         accessible_gate_id=accessible_id,
         gates=gates,
     )
+    redis_service.sync_set_json(
+        cache_key,
+        result.model_dump(mode="json"),
+        get_settings().redis_gateflow_cache_ttl_seconds,
+    )
+    return result
 
 
 def list_venue_vendors(db: Session, venue_id: str) -> VenueVendorsResponse:
+    cache_key = f"venues:{venue_id}:vendors"
+    cached = redis_service.sync_get_json(cache_key)
+    if isinstance(cached, dict):
+        return VenueVendorsResponse.model_validate(cached)
     _get_venue_or_404(db, venue_id)
     vendors = list(
         db.scalars(
@@ -186,13 +211,23 @@ def list_venue_vendors(db: Session, venue_id: str) -> VenueVendorsResponse:
             .order_by(Vendor.name.asc())
         )
     )
-    return VenueVendorsResponse(
+    result = VenueVendorsResponse(
         venue_id=venue_id,
         vendors=[VendorSchema.model_validate(v) for v in vendors],
     )
+    redis_service.sync_set_json(
+        cache_key,
+        result.model_dump(mode="json"),
+        get_settings().redis_venue_cache_ttl_seconds,
+    )
+    return result
 
 
 def list_venue_delivery_locations(db: Session, venue_id: str) -> VenueDeliveryLocationsResponse:
+    cache_key = f"venues:{venue_id}:delivery_locations"
+    cached = redis_service.sync_get_json(cache_key)
+    if isinstance(cached, dict):
+        return VenueDeliveryLocationsResponse.model_validate(cached)
     _get_venue_or_404(db, venue_id)
     locations = list(
         db.scalars(
@@ -201,10 +236,16 @@ def list_venue_delivery_locations(db: Session, venue_id: str) -> VenueDeliveryLo
             .order_by(DeliveryLocation.id.asc())
         )
     )
-    return VenueDeliveryLocationsResponse(
+    result = VenueDeliveryLocationsResponse(
         venue_id=venue_id,
         delivery_locations=[DeliveryLocationSchema.model_validate(loc) for loc in locations],
     )
+    redis_service.sync_set_json(
+        cache_key,
+        result.model_dump(mode="json"),
+        get_settings().redis_venue_cache_ttl_seconds,
+    )
+    return result
 
 
 def list_venue_runners(db: Session, venue_id: str) -> VenueRunnersResponse:
@@ -223,6 +264,10 @@ def list_venue_runners(db: Session, venue_id: str) -> VenueRunnersResponse:
 
 
 def get_vendor_menu(db: Session, vendor_id: str) -> VendorMenuResponse:
+    cache_key = f"vendors:{vendor_id}:menu"
+    cached = redis_service.sync_get_json(cache_key)
+    if isinstance(cached, dict):
+        return VendorMenuResponse.model_validate(cached)
     vendor = db.scalar(select(Vendor).where(Vendor.id == vendor_id))
     if vendor is None:
         raise HTTPException(
@@ -237,10 +282,16 @@ def get_vendor_menu(db: Session, vendor_id: str) -> VendorMenuResponse:
             .order_by(MenuItem.category.asc(), MenuItem.name.asc())
         )
     )
-    return VendorMenuResponse(
+    result = VendorMenuResponse(
         vendor_id=vendor.id,
         venue_id=vendor.venue_id,
         vendor_name=vendor.name,
         avg_prep_mins=vendor.avg_prep_mins,
         items=[MenuItemSchema.model_validate(item) for item in items],
     )
+    redis_service.sync_set_json(
+        cache_key,
+        result.model_dump(mode="json"),
+        get_settings().redis_venue_cache_ttl_seconds,
+    )
+    return result

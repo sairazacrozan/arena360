@@ -33,6 +33,7 @@ from app.schemas.arena import (
     VendorOrdersResponse,
 )
 from app.security import AuthenticatedUser
+from app.services import realtime_service
 
 IST = timezone(timedelta(hours=5, minutes=30))
 
@@ -213,6 +214,40 @@ def _serialize_order(db: Session, order: FoodOrder) -> OrderDetailSchema:
         created_at=order.created_at,
         is_demo=order.is_demo,
         is_simulated_payment=True,
+    )
+
+
+def _emit_order_event(
+    event_type: str,
+    order_detail: OrderDetailSchema,
+    user_id: str,
+    runner_id: str | None = None,
+    previous_status: str | None = None,
+) -> None:
+    payload = {
+        "order_id": order_detail.id,
+        "order_reference": order_detail.order_reference,
+        "checkout_reference": order_detail.checkout_reference,
+        "venue_id": order_detail.venue_id,
+        "vendor_id": order_detail.vendor_id,
+        "vendor_name": order_detail.vendor_name,
+        "status": order_detail.status,
+        "previous_status": previous_status,
+        "total_inr": float(order_detail.total_inr),
+        "delivery_mode": order_detail.delivery_mode,
+        "delivery_location_label": order_detail.delivery_location_label,
+        "runner_id": runner_id or (order_detail.delivery.runner_id if order_detail.delivery else None),
+    }
+    realtime_service.sync_emit_event(
+        event_type=event_type,
+        venue_id=order_detail.venue_id,
+        entity_id=order_detail.id,
+        entity_type="order",
+        source="seatserve",
+        ws_payload=payload,
+        target_user_id=user_id,
+        target_vendor_id=order_detail.vendor_id,
+        target_runner_id=payload["runner_id"],
     )
 
 
@@ -423,7 +458,9 @@ def create_order(
     db.refresh(order)
     if actor.role == "admin" and order.venue_id != actor.venue_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-venue order access denied.")
-    return _serialize_order(db, order), True
+    detail = _serialize_order(db, order)
+    _emit_order_event("order.created", detail, user_id=order.user_id)
+    return detail, True
 
 
 def _build_checkout_response(db: Session, orders: list[FoodOrder]) -> CheckoutResponse:
@@ -623,7 +660,10 @@ def create_checkout(
 
     for order in created_orders:
         db.refresh(order)
-    return _build_checkout_response(db, created_orders), True
+    checkout_resp = _build_checkout_response(db, created_orders)
+    for order_model, order_detail in zip(created_orders, checkout_resp.orders):
+        _emit_order_event("order.created", order_detail, user_id=order_model.user_id)
+    return checkout_resp, True
 
 
 def get_order_for_actor(db: Session, order_id: str, actor: AuthenticatedUser) -> OrderDetailSchema:
@@ -693,11 +733,19 @@ def cancel_order(db: Session, order_id: str, actor: AuthenticatedUser) -> OrderD
             detail="Order cannot be cancelled once kitchen preparation has started.",
         )
 
+    prev_status = order.status
     order.status = "cancelled"
     order.cancelled_at = _utc_now()
     db.commit()
     db.refresh(order)
-    return _serialize_order(db, order)
+    detail = _serialize_order(db, order)
+    _emit_order_event(
+        "order.status_changed",
+        detail,
+        user_id=order.user_id,
+        previous_status=prev_status,
+    )
+    return detail
 
 
 def list_vendor_orders(
@@ -764,6 +812,7 @@ def update_vendor_order_status(
             detail=f"Cannot move order from '{order.status}' to '{payload.status}'.",
         )
 
+    prev_status = order.status
     now = _utc_now()
     order.status = payload.status
     if payload.status == "accepted":
@@ -775,7 +824,14 @@ def update_vendor_order_status(
 
     db.commit()
     db.refresh(order)
-    return _serialize_order(db, order)
+    detail = _serialize_order(db, order)
+    _emit_order_event(
+        "order.status_changed",
+        detail,
+        user_id=order.user_id,
+        previous_status=prev_status,
+    )
+    return detail
 
 
 def assign_runner_to_order(
@@ -845,7 +901,15 @@ def assign_runner_to_order(
     db.refresh(order)
     if actor.role == "admin" and order.venue_id != actor.venue_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-venue order access denied.")
-    return _serialize_order(db, order)
+    detail = _serialize_order(db, order)
+    _emit_order_event(
+        "order.status_changed",
+        detail,
+        user_id=order.user_id,
+        runner_id=runner.id,
+        previous_status=order.status,
+    )
+    return detail
 
 
 def _serialize_runner_delivery(db: Session, delivery: Delivery, runner_name: str | None) -> RunnerDeliveryDetailSchema:
@@ -988,4 +1052,13 @@ def update_delivery_status(
 
     db.commit()
     db.refresh(delivery)
+    db.refresh(order)
+    order_detail = _serialize_order(db, order)
+    _emit_order_event(
+        "order.status_changed",
+        order_detail,
+        user_id=order.user_id,
+        runner_id=delivery.runner_id,
+        previous_status="ready" if payload.status == "en_route" else "on_the_way",
+    )
     return _serialize_runner_delivery(db, delivery, runner.display_name if runner else None)

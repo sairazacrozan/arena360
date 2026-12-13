@@ -24,6 +24,7 @@ from app.schemas.tickets import (
     TicketValidationLogSchema,
 )
 from app.security import LOCAL_DEV_ENVIRONMENTS, AuthenticatedUser, generate_opaque_token
+from app.services import realtime_service
 
 
 def _utc_now() -> datetime:
@@ -317,6 +318,32 @@ def _record_validation_log(
 
 
 def validate_ticket_entry(
+    db: Session,
+    payload: TicketValidateRequest,
+    actor: AuthenticatedUser,
+) -> TicketValidateResponse:
+    result = _validate_ticket_entry_core(db, payload, actor)
+    realtime_service.sync_emit_event(
+        event_type="ticket.validated",
+        venue_id=payload.venue_id,
+        entity_id=result.ticket_id or payload.gate_id,
+        entity_type="ticket",
+        source="ticket_validation",
+        ws_payload={},
+        mongo_metadata={
+            "ticket_id": result.ticket_id,
+            "pass_code": result.pass_code,
+            "gate_id": result.gate_id,
+            "outcome": result.outcome,
+            "valid": result.valid,
+            "staff_actor_id": actor.actor_id,
+        },
+        broadcast_ws=False,
+    )
+    return result
+
+
+def _validate_ticket_entry_core(
     db: Session,
     payload: TicketValidateRequest,
     actor: AuthenticatedUser,

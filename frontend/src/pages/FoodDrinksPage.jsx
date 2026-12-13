@@ -25,6 +25,7 @@ import PageHeader from '../components/PageHeader';
 import SmartImage from '../components/SmartImage';
 import VenueSelector from '../components/VenueSelector';
 import { useAuth } from '../hooks/useAuth';
+import { useRealtime, useRealtimeEvents } from '../hooks/useRealtime';
 import { useVenue } from '../hooks/useVenue';
 import { apiClient } from '../services/apiClient';
 import { formatCurrency } from '../utils/formatters';
@@ -132,6 +133,7 @@ export default function FoodDrinksPage() {
 
   const authUserId = user?.id || null;
   const authVenueId = selectedVenue.id;
+  const { isLive } = useRealtime();
 
   const activeScheduledIso =
     scheduledSlots.some((s) => s.iso === selectedScheduledIso)
@@ -224,16 +226,36 @@ export default function FoodDrinksPage() {
       (o) => o.status === 'delivered' || o.status === 'cancelled'
     );
 
-  // Lightweight 10-second polling while an active order is visible
+  useRealtimeEvents(
+    ['order.created', 'order.status_changed'],
+    () => {
+      if (isAuthenticated && activeTab === 'track') {
+        fetchOrders({ silent: true });
+      }
+    }
+  );
+
+  // Sync missed updates when WebSocket becomes live while tracking an active order
   useEffect(() => {
-    if (activeTab !== 'track' || isTrackedOrderTerminal) {
+    if (activeTab !== 'track' || !isAuthenticated || !isLive) {
+      return undefined;
+    }
+    const timer = window.setTimeout(() => {
+      fetchOrders({ silent: true });
+    }, 50);
+    return () => window.clearTimeout(timer);
+  }, [activeTab, isAuthenticated, isLive, fetchOrders]);
+
+  // Fallback 10-second polling when WebSockets disconnect or before connection opens
+  useEffect(() => {
+    if (activeTab !== 'track' || isTrackedOrderTerminal || isLive) {
       return undefined;
     }
     const timer = window.setInterval(() => {
       fetchOrders({ silent: true });
     }, 10000);
     return () => window.clearInterval(timer);
-  }, [activeTab, isTrackedOrderTerminal, fetchOrders]);
+  }, [activeTab, isTrackedOrderTerminal, isLive, fetchOrders]);
 
   const categories = [
     'All',

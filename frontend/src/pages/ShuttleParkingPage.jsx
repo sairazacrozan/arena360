@@ -22,6 +22,7 @@ import PageHeader from '../components/PageHeader';
 import StatusPill from '../components/StatusPill';
 import VenueSelector from '../components/VenueSelector';
 import { useAuth } from '../hooks/useAuth';
+import { useRealtime, useRealtimeEvents } from '../hooks/useRealtime';
 import { useVenue } from '../hooks/useVenue';
 import { apiClient } from '../services/apiClient';
 
@@ -96,68 +97,77 @@ export default function ShuttleParkingPage() {
   const [confirmedReservation, setConfirmedReservation] = useState(null);
   const [cancellingId, setCancellingId] = useState('');
 
-  const loadTransportData = useCallback(async () => {
-    if (!venueId) return;
-    setLoading(true);
-    setErrorMessage('');
-    try {
-      let resolvedTicketId = null;
-      if (isAuthenticated && accessToken && userRole === 'visitor') {
-        try {
-          const passes = await apiClient.listTickets(accessToken, venueId);
-          if (Array.isArray(passes) && passes.length > 0) {
-            setVisitorTicket(passes[0]);
-            resolvedTicketId = passes[0].id;
-          } else {
+  const { isLive } = useRealtime();
+
+  const loadTransportData = useCallback(
+    async ({ silent = false } = {}) => {
+      if (!venueId) return;
+      if (!silent) {
+        setLoading(true);
+      }
+      setErrorMessage('');
+      try {
+        let resolvedTicketId = null;
+        if (isAuthenticated && accessToken && userRole === 'visitor') {
+          try {
+            const passes = await apiClient.listTickets(accessToken, venueId);
+            if (Array.isArray(passes) && passes.length > 0) {
+              setVisitorTicket(passes[0]);
+              resolvedTicketId = passes[0].id;
+            } else {
+              setVisitorTicket(null);
+            }
+          } catch {
             setVisitorTicket(null);
           }
-        } catch {
+        } else {
           setVisitorTicket(null);
         }
-      } else {
-        setVisitorTicket(null);
-      }
 
-      const [shuttlesResp, parkingResp, recsResp] = await Promise.all([
-        apiClient.getVenueShuttles(venueId),
-        apiClient.getVenueParking(venueId),
-        apiClient.getTransportRecommendations(
-          venueId,
-          { ticketId: resolvedTicketId, requireAccessible },
-          accessToken
-        ),
-      ]);
+        const [shuttlesResp, parkingResp, recsResp] = await Promise.all([
+          apiClient.getVenueShuttles(venueId),
+          apiClient.getVenueParking(venueId),
+          apiClient.getTransportRecommendations(
+            venueId,
+            { ticketId: resolvedTicketId, requireAccessible },
+            accessToken
+          ),
+        ]);
 
-      setShuttlesData(shuttlesResp);
-      setParkingData(parkingResp);
-      setRecommendations(recsResp);
+        setShuttlesData(shuttlesResp);
+        setParkingData(parkingResp);
+        setRecommendations(recsResp);
 
-      if (isAuthenticated && accessToken) {
-        try {
-          const resList = await apiClient.listShuttleReservations(venueId, accessToken);
-          setReservations(Array.isArray(resList) ? resList : []);
-        } catch (resErr) {
-          if (resErr?.status === 401) {
-            handleUnauthorized();
-            return;
+        if (isAuthenticated && accessToken) {
+          try {
+            const resList = await apiClient.listShuttleReservations(venueId, accessToken);
+            setReservations(Array.isArray(resList) ? resList : []);
+          } catch (resErr) {
+            if (resErr?.status === 401) {
+              handleUnauthorized();
+              return;
+            }
+            setReservations([]);
           }
+        } else {
           setReservations([]);
         }
-      } else {
-        setReservations([]);
+      } catch (err) {
+        if (err?.status === 401) {
+          handleUnauthorized();
+          return;
+        }
+        setErrorMessage(
+          err?.message || 'Unable to load shuttle schedules and parking details right now.'
+        );
+      } finally {
+        if (!silent) {
+          setLoading(false);
+        }
       }
-    } catch (err) {
-      if (err?.status === 401) {
-        handleUnauthorized();
-        return;
-      }
-      setErrorMessage(
-        err?.message || 'Unable to load shuttle schedules and parking details right now.'
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [venueId, isAuthenticated, accessToken, userRole, requireAccessible, handleUnauthorized]);
+    },
+    [venueId, isAuthenticated, accessToken, userRole, requireAccessible, handleUnauthorized]
+  );
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -165,6 +175,27 @@ export default function ShuttleParkingPage() {
     }, 0);
     return () => window.clearTimeout(timer);
   }, [loadTransportData]);
+
+  useRealtimeEvents(
+    [
+      'shuttle.availability_changed',
+      'shuttle.reservation_created',
+      'shuttle.reservation_cancelled',
+      'parking.occupancy_changed',
+      'gate.telemetry_updated',
+    ],
+    () => {
+      loadTransportData({ silent: true });
+    }
+  );
+
+  useEffect(() => {
+    if (isLive) return undefined;
+    const pollTimer = window.setInterval(() => {
+      loadTransportData({ silent: true });
+    }, 12000);
+    return () => window.clearInterval(pollTimer);
+  }, [isLive, loadTransportData]);
 
   const shuttles = useMemo(() => shuttlesData?.shuttles || [], [shuttlesData]);
   const parkingLocations = useMemo(

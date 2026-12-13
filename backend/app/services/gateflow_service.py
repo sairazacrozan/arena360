@@ -41,6 +41,7 @@ from app.schemas.gateflow import (
     VenueGateFlowResponse,
 )
 from app.security import AuthenticatedUser
+from app.services import realtime_service, redis_service
 from seed import SEED_VENUES
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -433,8 +434,9 @@ def _sync_alerts_for_venue(
     venue: Venue,
     gate_statuses: list[GateFlowGateStatusSchema],
     now_utc: datetime,
-) -> None:
+) -> list[CongestionAlert]:
     """Evaluate alerts and deduplicate ongoing conditions via dedup_key."""
+    created_alerts: list[CongestionAlert] = []
     desired: dict[str, dict] = {}
     ts_label = _ist_label(now_utc)
 
@@ -524,22 +526,23 @@ def _sync_alerts_for_venue(
             al.detail = spec["detail"]
             al.timestamp_label = ts_label
         else:
-            db.add(
-                CongestionAlert(
-                    id=f"al-{uuid.uuid4().hex[:10]}",
-                    venue_id=venue.id,
-                    gate_id=spec["gate_id"],
-                    alert_type=spec["alert_type"],
-                    dedup_key=key,
-                    title=spec["title"],
-                    severity=spec["severity"],
-                    detail=spec["detail"],
-                    timestamp_label=ts_label,
-                    is_active=True,
-                    is_acknowledged=False,
-                    is_demo=True,
-                )
+            new_alert = CongestionAlert(
+                id=f"al-{uuid.uuid4().hex[:10]}",
+                venue_id=venue.id,
+                gate_id=spec["gate_id"],
+                alert_type=spec["alert_type"],
+                dedup_key=key,
+                title=spec["title"],
+                severity=spec["severity"],
+                detail=spec["detail"],
+                timestamp_label=ts_label,
+                is_active=True,
+                is_acknowledged=False,
+                is_demo=True,
             )
+            db.add(new_alert)
+            created_alerts.append(new_alert)
+    return created_alerts
 
 
 def _build_admin_suggestions(
@@ -700,6 +703,13 @@ def get_venue_gateflow(
     actor: AuthenticatedUser | None = None,
 ) -> VenueGateFlowResponse:
     settings = get_settings()
+    is_public_cacheable = ticket_id is None and actor is None
+    cache_key = f"gateflow:{venue_id}:public"
+    if is_public_cacheable:
+        cached = redis_service.sync_get_json(cache_key)
+        if isinstance(cached, dict):
+            return VenueGateFlowResponse.model_validate(cached)
+
     venue = _get_venue_or_404(db, venue_id)
     now_utc = _utc_now()
 
@@ -752,8 +762,24 @@ def get_venue_gateflow(
         for g in gates
     ]
 
-    _sync_alerts_for_venue(db, venue, gate_statuses, now_utc)
+    created_alerts = _sync_alerts_for_venue(db, venue, gate_statuses, now_utc)
     db.commit()
+    for al in created_alerts:
+        realtime_service.sync_emit_event(
+            event_type="gate.alert_created",
+            venue_id=venue.id,
+            entity_id=al.id,
+            entity_type="alert",
+            source="gateflow",
+            ws_payload={
+                "alert_id": al.id,
+                "venue_id": al.venue_id,
+                "gate_id": al.gate_id,
+                "alert_type": al.alert_type,
+                "title": al.title,
+                "severity": al.severity,
+            },
+        )
 
     alerts = list(
         db.scalars(
@@ -805,7 +831,7 @@ def get_venue_gateflow(
         for s in snapshots[-30:]
     ]
 
-    return VenueGateFlowResponse(
+    response = VenueGateFlowResponse(
         venue_id=venue.id,
         venue_name=venue.name,
         evaluated_at=now_utc,
@@ -846,6 +872,13 @@ def get_venue_gateflow(
             "Simulated demonstration telemetry and deterministic queue equations (not live physical sensors or ML)."
         ),
     )
+    if is_public_cacheable:
+        redis_service.sync_set_json(
+            cache_key,
+            response.model_dump(mode="json"),
+            settings.redis_gateflow_cache_ttl_seconds,
+        )
+    return response
 
 
 def get_gate_forecast(db: Session, venue_id: str, gate_id: str) -> GateForecastResponse:
@@ -1099,7 +1132,7 @@ def recommend_gate(
             f"and {best.gate.walk_time_mins} min walk."
         )
 
-    return GateRecommendationResponse(
+    resp = GateRecommendationResponse(
         venue_id=venue_id,
         ticket_id=resolved_ticket_id,
         require_accessible=effective_require_accessible,
@@ -1117,6 +1150,24 @@ def recommend_gate(
         allocation_expires_at=allocation_expires_at,
         weights_used=DEFAULT_WEIGHTS.as_dict(),
     )
+    realtime_service.sync_emit_event(
+        event_type="gate.recommendation_issued",
+        venue_id=venue_id,
+        entity_id=best.gate.id,
+        entity_type="gate",
+        source="gateflow_recommendation",
+        ws_payload={},
+        mongo_metadata={
+            "recommended_gate_id": best.gate.id,
+            "party_size": payload.party_size,
+            "require_accessible": effective_require_accessible,
+            "estimated_total_entry_mins": best.estimated_total_entry_mins,
+            "potential_time_savings_mins": savings,
+            "reserved_allocation": bool(payload.reserve_allocation),
+        },
+        broadcast_ws=False,
+    )
+    return resp
 
 
 def list_congestion_alerts(
@@ -1198,7 +1249,43 @@ def update_admin_gate(
 
     _record_gate_snapshot(db, gate, now_utc)
     db.commit()
-    return get_venue_gateflow(db, gate.venue_id)
+    redis_service.sync_invalidate_venue_caches(gate.venue_id)
+    gateflow = get_venue_gateflow(db, gate.venue_id)
+    updated_gate_status = next((g for g in gateflow.gates if g.id == gate.id), None)
+    realtime_service.sync_emit_event(
+        event_type="gate.telemetry_updated",
+        venue_id=gate.venue_id,
+        entity_id=gate.id,
+        entity_type="gate",
+        source=gate.telemetry_source,
+        invalidate_caches=True,
+        ws_payload={
+            "venue_id": gate.venue_id,
+            "gate_id": gate.id,
+            "operating_status": gate.operating_status,
+            "queue_length": gate.queue_length,
+            "open_counters": gate.open_counters,
+            "congestion_level": updated_gate_status.congestion_level if updated_gate_status else None,
+            "estimated_wait_minutes": updated_gate_status.estimated_wait_minutes if updated_gate_status else None,
+            "total_waiting": gateflow.summary.total_waiting,
+        },
+    )
+    if updated_gate_status is not None:
+        realtime_service.sync_emit_event(
+            event_type="gate.congestion_changed",
+            venue_id=gate.venue_id,
+            entity_id=gate.id,
+            entity_type="gate",
+            source="gateflow_admin",
+            ws_payload={
+                "venue_id": gate.venue_id,
+                "gate_id": gate.id,
+                "congestion_level": updated_gate_status.congestion_level,
+                "congestion_label": updated_gate_status.friendly_congestion_label,
+                "estimated_wait_minutes": updated_gate_status.estimated_wait_minutes,
+            },
+        )
+    return gateflow
 
 
 def acknowledge_alert(
@@ -1223,6 +1310,20 @@ def acknowledge_alert(
     alert.acknowledged_by = actor.actor_id
     db.commit()
     db.refresh(alert)
+    redis_service.sync_invalidate_venue_caches(alert.venue_id)
+    realtime_service.sync_emit_event(
+        event_type="gate.congestion_changed",
+        venue_id=alert.venue_id,
+        entity_id=alert.id,
+        entity_type="alert",
+        source="gateflow_admin",
+        invalidate_caches=True,
+        ws_payload={
+            "venue_id": alert.venue_id,
+            "alert_id": alert.id,
+            "acknowledged": True,
+        },
+    )
     return CongestionAlertDetailSchema(
         id=alert.id,
         venue_id=alert.venue_id,
@@ -1388,7 +1489,23 @@ def simulate_venue_queues(
         message = f"Simulated delayed telemetry (25m old) on {target.short_name}."
 
     db.commit()
+    redis_service.sync_invalidate_venue_caches(venue_id)
     gateflow = get_venue_gateflow(db, venue_id)
+    realtime_service.sync_emit_event(
+        event_type="gate.telemetry_updated",
+        venue_id=venue_id,
+        entity_id=venue_id,
+        entity_type="venue",
+        source="gateflow_simulation",
+        invalidate_caches=True,
+        ws_payload={
+            "venue_id": venue_id,
+            "action": payload.action,
+            "total_waiting": gateflow.summary.total_waiting,
+            "average_wait_minutes": gateflow.summary.average_wait_minutes,
+            "open_gates_count": gateflow.summary.open_gates_count,
+        },
+    )
     return SimulateQueuesResponse(
         venue_id=venue_id,
         action=payload.action,
@@ -1498,4 +1615,23 @@ def run_simulated_telemetry_tick(
         _prune_expired_allocations(db, vid, ts)
 
     db.commit()
+    for vid in sorted(touched_venues):
+        redis_service.sync_invalidate_venue_caches(vid)
+        gf = get_venue_gateflow(db, vid)
+        realtime_service.sync_emit_event(
+            event_type="gate.telemetry_updated",
+            venue_id=vid,
+            entity_id=vid,
+            entity_type="venue",
+            source="simulated_demo_auto",
+            invalidate_caches=True,
+            ws_payload={
+                "venue_id": vid,
+                "action": "auto_tick",
+                "total_waiting": gf.summary.total_waiting,
+                "average_wait_minutes": gf.summary.average_wait_minutes,
+                "open_gates_count": gf.summary.open_gates_count,
+                "active_alerts_count": gf.summary.active_alerts_count,
+            },
+        )
     return updated_count

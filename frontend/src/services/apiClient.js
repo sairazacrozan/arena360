@@ -400,4 +400,26 @@ export const apiClient = {
       token,
     });
   },
+  getInfrastructureHealth() {
+    return requestJson('/api/health');
+  },
+  createWebSocketTicket(token) {
+    return requestJson('/api/ws/ticket', {
+      method: 'POST',
+      token,
+    });
+  },
+  getWebSocketUrl(ticket, venueId) {
+    const base = getApiBaseUrl();
+    const params = new URLSearchParams({ ticket });
+    if (venueId) {
+      params.set('venue_id', venueId);
+    }
+    if (!base && typeof window !== 'undefined') {
+      const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      return `${wsProto}//${window.location.host}/api/ws?${params.toString()}`;
+    }
+    const resolvedBase = (base || 'http://127.0.0.1:8000').replace(/^http/i, 'ws');
+    return `${resolvedBase}/api/ws?${params.toString()}`;
+  },
 };

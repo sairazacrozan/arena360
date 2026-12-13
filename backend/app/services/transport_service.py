@@ -25,7 +25,7 @@ from app.schemas.transport import (
     VenueShuttlesResponse,
 )
 from app.security import AuthenticatedUser
-from app.services import gateflow_service
+from app.services import gateflow_service, realtime_service
 
 IST = timezone(timedelta(hours=5, minutes=30))
 
@@ -61,6 +61,71 @@ def _format_ist(dt: datetime | None, fallback: str = "") -> str:
     if dt is None:
         return fallback
     return f"{_as_utc(dt).astimezone(IST).strftime('%d %b · %H:%M')} IST"
+
+
+def _emit_shuttle_availability(shuttle_schema: ShuttleDetailSchema, source: str = "transport") -> None:
+    realtime_service.sync_emit_event(
+        event_type="shuttle.availability_changed",
+        venue_id=shuttle_schema.venue_id,
+        entity_id=shuttle_schema.id,
+        entity_type="shuttle",
+        source=source,
+        invalidate_caches=True,
+        ws_payload={
+            "shuttle_id": shuttle_schema.id,
+            "venue_id": shuttle_schema.venue_id,
+            "route_name": shuttle_schema.route_name,
+            "seats_remaining": shuttle_schema.seats_remaining,
+            "capacity": shuttle_schema.capacity,
+            "status": shuttle_schema.status,
+            "is_bookable": shuttle_schema.is_bookable,
+        },
+    )
+
+
+def _emit_reservation_event(
+    event_type: str,
+    res_schema: ShuttleReservationSchema,
+    user_id: str,
+) -> None:
+    realtime_service.sync_emit_event(
+        event_type=event_type,
+        venue_id=res_schema.venue_id,
+        entity_id=res_schema.id,
+        entity_type="reservation",
+        source="transport",
+        target_user_id=user_id,
+        ws_payload={
+            "reservation_id": res_schema.id,
+            "reservation_reference": res_schema.reservation_reference,
+            "venue_id": res_schema.venue_id,
+            "shuttle_id": res_schema.shuttle_id,
+            "route_name": res_schema.route_name,
+            "seats_reserved": res_schema.seats_reserved,
+            "status": res_schema.status,
+        },
+    )
+
+
+def _emit_parking_occupancy(parking_schema: ParkingDetailSchema) -> None:
+    realtime_service.sync_emit_event(
+        event_type="parking.occupancy_changed",
+        venue_id=parking_schema.venue_id,
+        entity_id=parking_schema.id,
+        entity_type="parking",
+        source="transport_admin",
+        invalidate_caches=True,
+        ws_payload={
+            "parking_id": parking_schema.id,
+            "venue_id": parking_schema.venue_id,
+            "zone_name": parking_schema.zone_name,
+            "occupied_spaces": parking_schema.occupied_spaces,
+            "available_spaces": parking_schema.available_spaces,
+            "total_spaces": parking_schema.total_spaces,
+            "occupancy_percent": parking_schema.occupancy_percent,
+            "operating_status": parking_schema.operating_status,
+        },
+    )
 
 
 def _get_venue_or_404(db: Session, venue_id: str) -> Venue:
@@ -431,7 +496,12 @@ def create_shuttle_reservation(
 
     db.refresh(reservation)
     db.refresh(shuttle)
-    return _serialize_reservation(db, reservation, shuttle=shuttle, venue=venue), True
+    res_schema = _serialize_reservation(db, reservation, shuttle=shuttle, venue=venue)
+    gate_names = _gate_name_map(db, shuttle.venue_id)
+    shuttle_schema = _serialize_shuttle(shuttle, gate_names, _utc_now())
+    _emit_shuttle_availability(shuttle_schema, source="shuttle_reservation")
+    _emit_reservation_event("shuttle.reservation_created", res_schema, user_id=reservation.user_id)
+    return res_schema, True
 
 
 def list_shuttle_reservations(
@@ -550,7 +620,12 @@ def cancel_shuttle_reservation(
     db.commit()
     db.refresh(reservation)
     db.refresh(shuttle)
-    return _serialize_reservation(db, reservation, shuttle=shuttle)
+    res_schema = _serialize_reservation(db, reservation, shuttle=shuttle)
+    gate_names = _gate_name_map(db, shuttle.venue_id)
+    shuttle_schema = _serialize_shuttle(shuttle, gate_names, _utc_now())
+    _emit_shuttle_availability(shuttle_schema, source="shuttle_cancellation")
+    _emit_reservation_event("shuttle.reservation_cancelled", res_schema, user_id=reservation.user_id)
+    return res_schema
 
 
 def get_transport_recommendations(
@@ -871,7 +946,9 @@ def update_admin_shuttle(
     db.commit()
     db.refresh(shuttle)
     gate_names = _gate_name_map(db, shuttle.venue_id)
-    return _serialize_shuttle(shuttle, gate_names, _utc_now())
+    shuttle_schema = _serialize_shuttle(shuttle, gate_names, _utc_now())
+    _emit_shuttle_availability(shuttle_schema, source="transport_admin")
+    return shuttle_schema
 
 
 def update_admin_parking(
@@ -933,7 +1010,9 @@ def update_admin_parking(
     gate_names = _gate_name_map(db, parking.venue_id)
     settings = get_settings()
     stale_mins = max(60, settings.gateflow_stale_telemetry_mins * 4)
-    return _serialize_parking(parking, gate_names, _utc_now(), stale_mins)
+    parking_schema = _serialize_parking(parking, gate_names, _utc_now(), stale_mins)
+    _emit_parking_occupancy(parking_schema)
+    return parking_schema
 
 
 def get_admin_transport_overview(

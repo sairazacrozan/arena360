@@ -41,6 +41,16 @@ class Settings(BaseSettings):
     gateflow_allocation_ttl_mins: int = 5
     gateflow_sim_interval_seconds: int = 60
     enable_background_telemetry_sim: bool = True
+    upstash_redis_rest_url: str | None = None
+    upstash_redis_rest_token: str | None = None
+    mongodb_uri: str | None = None
+    mongodb_database: str = "arena360_events"
+    redis_timeout_seconds: float = 3.0
+    redis_venue_cache_ttl_seconds: int = 60
+    redis_gateflow_cache_ttl_seconds: int = 20
+    mongo_timeout_ms: int = 3000
+    mongo_telemetry_retention_seconds: int = 86400
+    ws_ticket_ttl_seconds: int = 30
 
     @property
     def effective_jwt_secret(self) -> str:

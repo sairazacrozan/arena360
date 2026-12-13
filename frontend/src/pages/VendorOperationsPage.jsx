@@ -16,6 +16,7 @@ import { Link } from 'react-router-dom';
 import PageHeader from '../components/PageHeader';
 import VenueSelector from '../components/VenueSelector';
 import { useAuth } from '../hooks/useAuth';
+import { useRealtime, useRealtimeEvents } from '../hooks/useRealtime';
 import { useVenue } from '../hooks/useVenue';
 import { apiClient } from '../services/apiClient';
 import { formatCurrency } from '../utils/formatters';
@@ -281,29 +282,38 @@ export default function VendorOperationsPage() {
     [vendors, activeVendorId]
   );
 
-  const loadVendorOrders = useCallback(async () => {
-    if (!isVendorAuthorized || !accessToken || !activeVendorId) return;
-    setIsLoadingOrders(true);
-    setErrorMessage('');
-    try {
-      const response = await apiClient.listVendorOrders(
-        activeVendorId,
-        statusFilter,
-        accessToken
-      );
-      setOrdersData(response);
-    } catch (err) {
-      if (err?.status === 401) {
-        handleUnauthorized();
-        return;
+  const loadVendorOrders = useCallback(
+    async ({ silent = false } = {}) => {
+      if (!isVendorAuthorized || !accessToken || !activeVendorId) return;
+      if (!silent) {
+        setIsLoadingOrders(true);
       }
-      setErrorMessage(
-        err?.message || 'Unable to load kitchen orders right now.'
-      );
-    } finally {
-      setIsLoadingOrders(false);
-    }
-  }, [isVendorAuthorized, accessToken, activeVendorId, statusFilter, handleUnauthorized]);
+      setErrorMessage('');
+      try {
+        const response = await apiClient.listVendorOrders(
+          activeVendorId,
+          statusFilter,
+          accessToken
+        );
+        setOrdersData(response);
+      } catch (err) {
+        if (err?.status === 401) {
+          handleUnauthorized();
+          return;
+        }
+        setErrorMessage(
+          err?.message || 'Unable to load kitchen orders right now.'
+        );
+      } finally {
+        if (!silent) {
+          setIsLoadingOrders(false);
+        }
+      }
+    },
+    [isVendorAuthorized, accessToken, activeVendorId, statusFilter, handleUnauthorized]
+  );
+
+  const { isLive } = useRealtime();
 
   useEffect(() => {
     if (!isVendorAuthorized) return undefined;
@@ -312,6 +322,20 @@ export default function VendorOperationsPage() {
     }, 0);
     return () => window.clearTimeout(timer);
   }, [isVendorAuthorized, loadVendorOrders]);
+
+  useRealtimeEvents(['order.created', 'order.status_changed'], () => {
+    if (isVendorAuthorized) {
+      loadVendorOrders({ silent: true });
+    }
+  });
+
+  useEffect(() => {
+    if (!isVendorAuthorized || isLive) return undefined;
+    const pollTimer = window.setInterval(() => {
+      loadVendorOrders({ silent: true });
+    }, 10000);
+    return () => window.clearInterval(pollTimer);
+  }, [isVendorAuthorized, isLive, loadVendorOrders]);
 
   const handleUpdateStatus = async (orderId, nextStatus) => {
     if (!accessToken || !activeVendorId || busyOrderId) return;
