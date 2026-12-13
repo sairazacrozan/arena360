@@ -1,18 +1,15 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import {
   AlertTriangle,
   Eye,
   EyeOff,
   KeyRound,
   LogIn,
-  ShieldCheck,
   UserPlus,
 } from 'lucide-react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import PageHeader from '../components/PageHeader';
 import { useAuth } from '../hooks/useAuth';
 import { useVenue } from '../hooks/useVenue';
-import { apiClient } from '../services/apiClient';
 
 function defaultRouteForRole(role) {
   if (role === 'admin') return '/admin';
@@ -67,25 +64,6 @@ export default function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
-  const [demoAccounts, setDemoAccounts] = useState([]);
-
-  useEffect(() => {
-    let active = true;
-    if (!import.meta.env.DEV) return undefined;
-    apiClient
-      .listDemoAccounts()
-      .then((resp) => {
-        if (active && resp?.enabled && Array.isArray(resp.accounts)) {
-          setDemoAccounts(resp.accounts);
-        }
-      })
-      .catch(() => {
-        // Demo helper is optional and ignored when disabled
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -118,11 +96,15 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="mx-auto max-w-4xl space-y-6">
-      <PageHeader
-        title="Sign in to ARENA360"
-        subtitle="Access your digital passes, place SeatServe orders, or open your venue operations workspace."
-      />
+    <div className="mx-auto w-full max-w-[500px] space-y-5 py-2 sm:py-4">
+      <div className="text-center">
+        <h1 className="font-display text-2xl font-bold tracking-tight text-[#18221D] sm:text-3xl">
+          Sign in to ARENA360
+        </h1>
+        <p className="mt-1.5 text-sm text-[#526059]">
+          Access your digital passes, place SeatServe orders, or open your venue operations workspace.
+        </p>
+      </div>
 
       {sessionExpiredMessage ? (
         <div
@@ -154,25 +136,24 @@ export default function LoginPage() {
         </div>
       ) : null}
 
-      <div className="grid gap-6 lg:grid-cols-12">
-        <form
-          onSubmit={handleSubmit}
-          className="space-y-4 rounded-xl border border-[#E3E6E1] bg-white p-6 lg:col-span-7"
-          noValidate
-        >
-          <div className="flex items-center gap-2.5 border-b border-[#E3E6E1] pb-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-[#142D25] text-[#B9F34D]">
-              <KeyRound className="h-5 w-5" aria-hidden="true" />
-            </div>
-            <div>
-              <h2 className="font-display text-base font-bold text-[#18221D]">
-                Account Sign In
-              </h2>
-              <p className="text-xs text-[#46534D]">
-                Secured with Argon2id verification and short-lived JWT tokens.
-              </p>
-            </div>
+      <form
+        onSubmit={handleSubmit}
+        className="space-y-4 rounded-xl border border-[#E3E6E1] bg-white p-5 sm:p-6"
+        noValidate
+      >
+        <div className="flex items-center gap-2.5 border-b border-[#E3E6E1] pb-3">
+          <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-[#142D25] text-[#B9F34D]">
+            <KeyRound className="h-5 w-5" aria-hidden="true" />
           </div>
+          <div>
+            <h2 className="font-display text-base font-bold text-[#18221D]">
+              Account Sign In
+            </h2>
+            <p className="text-xs text-[#46534D]">
+              Securely sign in to your account.
+            </p>
+          </div>
+        </div>
 
           {errorMessage ? (
             <div
@@ -249,51 +230,7 @@ export default function LoginPage() {
               Create a visitor account
             </Link>
           </div>
-        </form>
-
-        <aside className="space-y-4 rounded-xl border border-[#E3E6E1] bg-white p-6 lg:col-span-5">
-          <div className="flex items-center gap-2">
-            <ShieldCheck className="h-4 w-4 text-[#142D25]" aria-hidden="true" />
-            <h2 className="font-display text-sm font-bold text-[#18221D]">
-              Account Access &amp; Demo Selection
-            </h2>
-          </div>
-
-          {demoAccounts.length > 0 ? (
-            <div className="space-y-2.5">
-              <p className="text-xs leading-relaxed text-[#46534D]">
-                Select a seeded local development account to pre-fill its email, then enter your local <code className="rounded bg-[#F2F4F0] px-1">DEMO_ACCOUNT_PASSWORD</code> to authenticate through the real backend.
-              </p>
-              <div className="max-h-72 space-y-1.5 overflow-y-auto pr-1">
-                {demoAccounts.slice(0, 12).map((acc) => (
-                  <button
-                    key={acc.id}
-                    type="button"
-                    onClick={() => setEmail(acc.email)}
-                    className={`flex min-h-[44px] w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-xs transition-colors cursor-pointer ${
-                      email === acc.email
-                        ? 'border-[#142D25] bg-[#F1FCE0] text-[#142D25]'
-                        : 'border-[#E3E6E1] bg-[#FAFAF7] text-[#18221D] hover:bg-[#F2F4F0]'
-                    }`}
-                  >
-                    <div className="min-w-0 pr-2">
-                      <p className="truncate font-semibold">{acc.display_name}</p>
-                      <p className="truncate text-[11px] text-[#526059]">{acc.email}</p>
-                    </div>
-                    <span className="shrink-0 rounded bg-white px-2 py-0.5 text-[10px] font-bold uppercase text-[#142D25] border border-[#E3E6E1]">
-                      {acc.role.replace('_', ' ')}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          ) : (
-            <p className="text-xs leading-relaxed text-[#46534D]">
-              Sign in with your registered visitor email or an authorized venue staff account. Your active tray in SeatServe stays saved while signing in.
-            </p>
-          )}
-        </aside>
-      </div>
+      </form>
     </div>
   );
 }
