@@ -28,6 +28,9 @@ class TicketDetailSchema(BaseModel):
     valid_from: datetime | None = None
     valid_until: datetime | None = None
     entry_status: str
+    is_currently_valid: bool = True
+    validity_status: str = "valid"
+    eligibility_reason: str | None = None
     validated_at: datetime | None = None
     validated_gate_id: str | None = None
     permitted_gate_ids: list[str]

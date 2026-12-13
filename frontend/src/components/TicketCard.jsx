@@ -18,17 +18,25 @@ function formatPassWindow(validFrom, validUntil, fallback) {
   }
 }
 
-function getEntryStatusStyle(entryStatus) {
+function getEntryStatusStyle(pass) {
+  const entryStatus = pass?.entry_status;
+  const validityStatus = pass?.validity_status;
+  if (validityStatus === 'revoked' || entryStatus === 'revoked') {
+    return {
+      label: 'Revoked',
+      cls: 'border border-[#E8C5BA] bg-[#FDF3F0] text-[#7A2A18]',
+    };
+  }
+  if (validityStatus === 'expired' || entryStatus === 'expired' || pass?.is_currently_valid === false) {
+    return {
+      label: 'Expired',
+      cls: 'border border-[#E8C5BA] bg-[#FDF3F0] text-[#7A2A18]',
+    };
+  }
   if (entryStatus === 'used') {
     return {
       label: 'Entered',
       cls: 'border border-[#C9DEC3] bg-[#F1FCE0] text-[#142D25]',
-    };
-  }
-  if (entryStatus === 'revoked' || entryStatus === 'expired') {
-    return {
-      label: entryStatus === 'revoked' ? 'Revoked' : 'Expired',
-      cls: 'border border-[#E8C5BA] bg-[#FDF3F0] text-[#7A2A18]',
     };
   }
   return {
@@ -48,7 +56,7 @@ export default function TicketCard({ pass, qrData = null, compact = false }) {
     pass.date_display || pass.dateDisplay
   );
   const entryBadge = isBackendTicket
-    ? getEntryStatusStyle(pass.entry_status)
+    ? getEntryStatusStyle(pass)
     : { label: pass.status, cls: 'bg-[#1F4237] text-[#B9F34D]' };
 
   const locationColumns = Array.isArray(pass.locationColumns)

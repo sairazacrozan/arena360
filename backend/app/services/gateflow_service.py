@@ -688,11 +688,23 @@ def _resolve_ticket_for_gateflow(
         return ticket
 
     if actor is not None and actor.role == "visitor":
-        return db.scalar(
-            select(Ticket)
-            .where(Ticket.venue_id == venue_id, Ticket.user_id == actor.user_id)
-            .order_by(Ticket.created_at.desc(), Ticket.id.asc())
+        from app.services.ticket_service import evaluate_ticket_validity
+
+        candidates = list(
+            db.scalars(
+                select(Ticket)
+                .where(Ticket.venue_id == venue_id, Ticket.user_id == actor.user_id)
+                .order_by(Ticket.created_at.desc(), Ticket.id.asc())
+            )
         )
+        if not candidates:
+            return None
+        now_utc = _utc_now()
+        valid_ticket = next(
+            (t for t in candidates if evaluate_ticket_validity(t, now_utc)[0]),
+            None,
+        )
+        return valid_ticket or candidates[0]
     return None
 
 

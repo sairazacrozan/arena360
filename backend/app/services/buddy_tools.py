@@ -108,7 +108,7 @@ def _first_valid_ticket_id(ctx: BuddyToolContext) -> str | None:
     if ctx.actor.role != "visitor":
         return None
     passes = ticket_service.list_tickets_for_actor(ctx.db, ctx.actor, venue_id=ctx.venue.id)
-    active = [p for p in passes if p.status == "active" and p.entry_status != "used"]
+    active = [p for p in passes if p.is_currently_valid]
     if active:
         return active[0].id
     return passes[0].id if passes else None
@@ -752,6 +752,9 @@ def _sanitize_pass_dict(p: Any) -> dict[str, Any]:
         "valid_zone": p.valid_zone,
         "status": p.status,
         "entry_status": p.entry_status,
+        "is_currently_valid": p.is_currently_valid,
+        "validity_status": p.validity_status,
+        "eligibility_reason": p.eligibility_reason,
         "requires_accessible": p.requires_accessible,
         "permitted_gate_names": p.permitted_gate_names,
     }
@@ -777,17 +780,25 @@ def _tool_get_my_venue_passes(ctx: BuddyToolContext, _args: EmptyArgs) -> dict[s
 
 def _tool_check_venue_access(ctx: BuddyToolContext, _args: EmptyArgs) -> dict[str, Any]:
     passes = ticket_service.list_tickets_for_actor(ctx.db, ctx.actor, venue_id=ctx.venue.id)
-    active = [p for p in passes if p.status == "active"]
+    active = [p for p in passes if p.is_currently_valid]
+    expired = [p for p in passes if p.validity_status == "expired"]
+    if active:
+        guidance = "Your pass is valid for entrance recommendations and shuttle reservations."
+    elif expired:
+        guidance = (
+            f"Your pass for {ctx.venue.name} has expired. "
+            "You can obtain a fresh demonstration venue pass on My Passes or Shuttle & Parking."
+        )
+    else:
+        guidance = f"No active pass found for {ctx.venue.name}. You can obtain a free demonstration pass on My Passes."
+
     return {
         "venue_id": ctx.venue.id,
         "venue_name": ctx.venue.name,
         "has_active_pass": len(active) > 0,
         "passes": [_sanitize_pass_dict(p) for p in active],
-        "guidance": (
-            "Your pass is valid for entrance recommendations and shuttle reservations."
-            if active
-            else f"No active pass found for {ctx.venue.name}. You can obtain a free demonstration pass on My Passes."
-        ),
+        "expired_passes": [_sanitize_pass_dict(p) for p in expired],
+        "guidance": guidance,
     }
 
 

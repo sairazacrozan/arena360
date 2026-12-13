@@ -112,8 +112,9 @@ export default function ShuttleParkingPage() {
           try {
             const passes = await apiClient.listTickets(accessToken, venueId);
             if (Array.isArray(passes) && passes.length > 0) {
-              setVisitorTicket(passes[0]);
-              resolvedTicketId = passes[0].id;
+              const validPass = passes.find((p) => p.is_currently_valid !== false) || null;
+              setVisitorTicket(validPass || passes[0]);
+              resolvedTicketId = validPass ? validPass.id : null;
             } else {
               setVisitorTicket(null);
             }
@@ -233,14 +234,14 @@ export default function ShuttleParkingPage() {
   };
 
   const hasEligiblePass = Boolean(
-    recommendations?.has_eligible_pass ||
-      (isAuthenticated && userRole === 'visitor' && visitorTicket)
+    recommendations
+      ? recommendations.has_eligible_pass
+      : isAuthenticated && userRole === 'visitor' && visitorTicket?.is_currently_valid
   );
   const needsVenuePass = Boolean(
     isAuthenticated &&
       userRole === 'visitor' &&
       !loading &&
-      recommendations &&
       !hasEligiblePass
   );
 
@@ -464,7 +465,9 @@ export default function ShuttleParkingPage() {
               Plan your visit to {selectedVenue.name}
             </p>
             <p className="leading-relaxed">
-              You don&apos;t have an eligible pass for {selectedVenue.name} yet. Get a free demonstration venue pass (not a real purchased admission ticket) to reserve shuttles and personalize GateFlow directions.
+              {recommendations?.eligibility_message ||
+                `You don't have an eligible pass for ${selectedVenue.name} yet.`}{' '}
+              Get a free demonstration venue pass (not a real purchased admission ticket) to reserve shuttles and personalize GateFlow directions.
             </p>
           </div>
           <button
@@ -737,7 +740,8 @@ export default function ShuttleParkingPage() {
                   {needsVenuePass ? (
                     <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#E6D5A7] bg-[#FDF9EC] p-3 text-xs text-[#5C4612]">
                       <span>
-                        A pass for {selectedVenue.name} is required before reserving seats.
+                        {recommendations?.eligibility_message ||
+                          `A valid pass for ${selectedVenue.name} is required before reserving seats.`}
                       </span>
                       <button
                         type="button"

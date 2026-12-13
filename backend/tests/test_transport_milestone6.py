@@ -465,3 +465,139 @@ def test_single_visitor_multi_venue_demo_pass_shuttle_seatserve_and_gateflow(see
         get_settings.cache_clear()
         app.dependency_overrides.clear()
 
+
+def test_general_ticket_eligibility_expired_pass_blocking_and_buddy_consistency(
+    seeded_session_factory, monkeypatch
+):
+    from datetime import datetime, timedelta, timezone
+    from sqlalchemy import select
+    from app.config import get_settings
+    from app.models import Ticket
+    from app.services import mongo_service, redis_service
+    from app.services.gemini_provider import GeminiFunctionCall, GeminiTurnResult, set_gemini_provider_for_tests
+    from tests.test_buddy_milestone8 import ExtendedFakeMongoDb, ScriptedGeminiProvider
+    from tests.test_realtime_milestone7 import FakeAsyncRedis
+
+    monkeypatch.setenv("ENABLE_DEMO_MUTATIONS", "true")
+    get_settings.cache_clear()
+    fake_redis = FakeAsyncRedis()
+    fake_mongo = ExtendedFakeMongoDb()
+    redis_service.set_redis_client_for_tests(fake_redis)
+    mongo_service.set_mongo_db_for_tests(fake_mongo)
+
+    TestingSessionLocal, _ = seeded_session_factory
+    client = _make_client(TestingSessionLocal)
+    try:
+        # 1. Register a brand-new Aravalli Adventure Park visitor -> receives starter General Access ticket
+        reg_resp = client.post(
+            "/api/auth/register",
+            json={
+                "email": "aravalli.general@example.com",
+                "password": "StrongPass!123",
+                "display_name": "Aravalli Guest",
+                "venue_id": "aravalli-park",
+                "requires_accessible": False,
+            },
+        )
+        assert reg_resp.status_code == 201, reg_resp.text
+        token = reg_resp.json()["access_token"]
+        headers = {"Authorization": f"Bearer {token}"}
+
+        passes = client.get("/api/tickets?venue_id=aravalli-park", headers=headers).json()
+        assert len(passes) == 1
+        general_pass = passes[0]
+        assert "General" in general_pass["valid_zone"]
+        assert general_pass["is_currently_valid"] is True
+        assert general_pass["validity_status"] == "valid"
+
+        # Transport recommendations must reflect eligibility for General pass holders
+        rec = client.get(
+            f"/api/venues/aravalli-park/transport-recommendations?ticket_id={general_pass['id']}",
+            headers=headers,
+        ).json()
+        assert rec["has_eligible_pass"] is True
+        assert rec["eligibility_message"] is None
+
+        # Reserve 1 seat on Hinjawadi Weekend Shuttle (ap-sh-2) -> succeeds
+        shuttles_before = client.get("/api/venues/aravalli-park/shuttles").json()["shuttles"]
+        hinjawadi = next(s for s in shuttles_before if s["id"] == "ap-sh-2")
+        assert hinjawadi["route_name"] == "Hinjawadi Weekend Shuttle"
+
+        book = client.post(
+            "/api/shuttle-reservations",
+            json={"venue_id": "aravalli-park", "shuttle_id": "ap-sh-2", "seats_reserved": 1},
+            headers=headers,
+        )
+        assert book.status_code == 201, book.text
+        res_id = book.json()["id"]
+
+        shuttles_after = client.get("/api/venues/aravalli-park/shuttles").json()["shuttles"]
+        assert next(s for s in shuttles_after if s["id"] == "ap-sh-2")["seats_remaining"] == (
+            hinjawadi["seats_remaining"] - 1
+        )
+
+        # Cancel restores capacity
+        cancel = client.post(f"/api/shuttle-reservations/{res_id}/cancel", headers=headers)
+        assert cancel.status_code == 200
+        shuttles_restored = client.get("/api/venues/aravalli-park/shuttles").json()["shuttles"]
+        assert next(s for s in shuttles_restored if s["id"] == "ap-sh-2")["seats_remaining"] == hinjawadi["seats_remaining"]
+
+        # 2. Arena Buddy check_venue_access + two-step shuttle reservation work with General pass too
+        set_gemini_provider_for_tests(
+            ScriptedGeminiProvider(
+                turns=[
+                    GeminiTurnResult(
+                        ok=True,
+                        function_calls=[
+                            GeminiFunctionCall("check_venue_access", {}),
+                            GeminiFunctionCall("prepare_shuttle_reservation", {"shuttle_id": "ap-sh-2", "seats_reserved": 1}),
+                        ],
+                    ),
+                    GeminiTurnResult(ok=True, text="Shuttle reservation preview ready for Hinjawadi Weekend Shuttle."),
+                ]
+            )
+        )
+        buddy_chat = client.post(
+            "/api/buddy/chat",
+            json={"venue_id": "aravalli-park", "message": "Reserve 1 seat on Hinjawadi Weekend Shuttle"},
+            headers=headers,
+        )
+        assert buddy_chat.status_code == 200, buddy_chat.text
+        action_id = buddy_chat.json()["pending_action"]["action_id"]
+        buddy_conf = client.post(f"/api/buddy/actions/{action_id}/confirm", headers=headers)
+        assert buddy_conf.status_code == 200, buddy_conf.text
+        assert buddy_conf.json()["transaction_reference"].startswith("SH-")
+
+        # 3. Expire the General ticket -> both Shuttle & Parking and Arena Buddy must block reservation cleanly
+        with TestingSessionLocal() as db:
+            t = db.scalar(select(Ticket).where(Ticket.id == general_pass["id"]))
+            t.valid_until = datetime.now(timezone.utc) - timedelta(minutes=15)
+            db.commit()
+
+        expired_passes = client.get("/api/tickets?venue_id=aravalli-park", headers=headers).json()
+        assert expired_passes[0]["is_currently_valid"] is False
+        assert expired_passes[0]["validity_status"] == "expired"
+
+        expired_rec = client.get("/api/venues/aravalli-park/transport-recommendations", headers=headers).json()
+        assert expired_rec["has_eligible_pass"] is False
+        assert "expired" in (expired_rec["eligibility_message"] or "").lower()
+
+        blocked_book = client.post(
+            "/api/shuttle-reservations",
+            json={"venue_id": "aravalli-park", "shuttle_id": "ap-sh-2", "seats_reserved": 1},
+            headers=headers,
+        )
+        assert blocked_book.status_code == 403
+        assert "expired" in blocked_book.json()["detail"].lower()
+
+        # Getting a fresh demo pass after expiration restores eligibility immediately without failing
+        reissued = client.post("/api/tickets/demo-pass", json={"venue_id": "aravalli-park"}, headers=headers)
+        assert reissued.status_code == 201
+        assert reissued.json()["is_currently_valid"] is True
+        restored_rec = client.get("/api/venues/aravalli-park/transport-recommendations", headers=headers).json()
+        assert restored_rec["has_eligible_pass"] is True
+    finally:
+        monkeypatch.delenv("ENABLE_DEMO_MUTATIONS", raising=False)
+        get_settings.cache_clear()
+        app.dependency_overrides.clear()
+

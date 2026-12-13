@@ -205,11 +205,14 @@ async def prepare_shuttle_reservation_action(
         return None, f"{shuttle.route_name} is not wheelchair accessible."
 
     if actor.role == "visitor":
-        has_pass = transport_service._visitor_has_valid_venue_pass(db, actor.user_id, venue.id, now_utc)
+        has_pass, pass_reason = transport_service._evaluate_visitor_venue_pass(
+            db, actor.user_id, venue, now_utc
+        )
         if not has_pass:
             return (
                 None,
-                f"You need an eligible {venue.name} pass before reserving a shuttle. You can issue a free demonstration pass on My Passes or Shuttle & Parking.",
+                pass_reason
+                or f"You need an eligible {venue.name} pass before reserving a shuttle. You can issue a free demonstration pass on My Passes or Shuttle & Parking.",
             )
 
     action_id = f"act-{uuid.uuid4().hex[:14]}"

@@ -195,7 +195,13 @@ export function BuddyRecommendationCard({ card }) {
                     <span className="ml-2 text-[#18221D]">{item.title}</span>
                   </div>
                   <span className="rounded bg-[#EBF7DA] px-2 py-0.5 text-[11px] font-semibold text-[#142D25]">
-                    {item.entry_status === 'used' ? 'Entered' : item.status}
+                    {item.validity_status === 'expired'
+                      ? 'Expired'
+                      : item.validity_status === 'revoked'
+                        ? 'Revoked'
+                        : item.entry_status === 'used'
+                          ? 'Entered'
+                          : item.status}
                   </span>
                 </div>
               );

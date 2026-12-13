@@ -24,7 +24,29 @@ from app.schemas.tickets import (
     TicketValidationLogSchema,
 )
 from app.security import LOCAL_DEV_ENVIRONMENTS, AuthenticatedUser, generate_opaque_token
-from app.services import realtime_service
+from app.services import realtime_service, redis_service
+
+
+def evaluate_ticket_validity(
+    ticket: Ticket,
+    now_utc: datetime | None = None,
+) -> tuple[bool, str, str | None]:
+    """Return (is_currently_valid, validity_status, reason) for any venue pass tier."""
+    now = now_utc or _utc_now()
+    entry_status = (ticket.entry_status or "").strip().lower()
+    status_text = (ticket.status or "").strip().lower()
+
+    if entry_status == "revoked" or "revoked" in status_text or "cancelled" in status_text:
+        return False, "revoked", "This pass has been revoked."
+    if entry_status == "expired" or "expired" in status_text:
+        return False, "expired", "This pass has expired."
+    if ticket.valid_until is not None and _as_utc(ticket.valid_until) <= now:
+        return False, "expired", "This pass has expired."
+    if ticket.valid_from is not None and _as_utc(ticket.valid_from) > now:
+        return False, "not_yet_valid", "This pass is not active yet."
+    if entry_status not in ("unused", "used"):
+        return False, "revoked", "This pass is not eligible for venue access."
+    return True, "valid", None
 
 
 def _utc_now() -> datetime:
@@ -64,6 +86,8 @@ def _serialize_ticket(db: Session, ticket: Ticket) -> TicketDetailSchema:
             permitted_ids.append(gid)
             permitted_names.append(gate.short_name)
 
+    is_valid_now, validity_status, eligibility_reason = evaluate_ticket_validity(ticket)
+
     return TicketDetailSchema(
         id=ticket.id,
         venue_id=ticket.venue_id,
@@ -83,6 +107,9 @@ def _serialize_ticket(db: Session, ticket: Ticket) -> TicketDetailSchema:
         valid_from=_as_utc(ticket.valid_from) if ticket.valid_from else None,
         valid_until=_as_utc(ticket.valid_until) if ticket.valid_until else None,
         entry_status=ticket.entry_status,
+        is_currently_valid=is_valid_now,
+        validity_status=validity_status,
+        eligibility_reason=eligibility_reason,
         validated_at=_as_utc(ticket.validated_at) if ticket.validated_at else None,
         validated_gate_id=ticket.validated_gate_id,
         permitted_gate_ids=permitted_ids,
@@ -164,16 +191,21 @@ def issue_demo_pass_for_visitor(
         )
 
     now_utc = _utc_now()
-    existing = db.scalar(
-        select(Ticket)
-        .where(
-            Ticket.user_id == actor.user_id,
-            Ticket.venue_id == venue.id,
-            Ticket.entry_status.in_(("unused", "used")),
+    existing_candidates = list(
+        db.scalars(
+            select(Ticket)
+            .where(
+                Ticket.user_id == actor.user_id,
+                Ticket.venue_id == venue.id,
+            )
+            .order_by(Ticket.created_at.desc(), Ticket.id.asc())
         )
-        .order_by(Ticket.created_at.desc(), Ticket.id.asc())
     )
-    if existing is not None and (existing.valid_until is None or _as_utc(existing.valid_until) > now_utc):
+    existing = next(
+        (t for t in existing_candidates if evaluate_ticket_validity(t, now_utc)[0]),
+        None,
+    )
+    if existing is not None:
         return _serialize_ticket(db, existing), False
 
     venue_prefix = "".join(ch for ch in venue.id.upper() if ch.isalpha())[:3] or "VNU"
@@ -241,6 +273,7 @@ def issue_demo_pass_for_visitor(
 
     db.commit()
     db.refresh(ticket)
+    redis_service.sync_invalidate_venue_caches(venue.id)
     return _serialize_ticket(db, ticket), True
 
 

@@ -62,7 +62,10 @@ export default function MyTicketsPage() {
         setQrByTicket({});
       }
 
-      const venuePass = list.find((t) => t.venue_id === venueId) || null;
+      const venuePass =
+        list.find((t) => t.venue_id === venueId && t.is_currently_valid !== false) ||
+        list.find((t) => t.venue_id === venueId) ||
+        null;
       if (userRole === 'visitor' && venuePass) {
         try {
           const rec = await apiClient.getGateRecommendation(
@@ -120,7 +123,7 @@ export default function MyTicketsPage() {
   };
 
   const hasPassForSelectedVenue = useMemo(
-    () => tickets.some((t) => t.venue_id === venueId),
+    () => tickets.some((t) => t.venue_id === venueId && t.is_currently_valid !== false),
     [tickets, venueId]
   );
 

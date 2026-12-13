@@ -25,7 +25,7 @@ from app.schemas.transport import (
     VenueShuttlesResponse,
 )
 from app.security import AuthenticatedUser
-from app.services import gateflow_service, realtime_service
+from app.services import gateflow_service, realtime_service, ticket_service
 
 IST = timezone(timedelta(hours=5, minutes=30))
 
@@ -138,6 +138,48 @@ def _get_venue_or_404(db: Session, venue_id: str) -> Venue:
     return venue
 
 
+def _evaluate_visitor_venue_pass(
+    db: Session,
+    user_id: str,
+    venue: Venue,
+    now_utc: datetime,
+) -> tuple[bool, str | None]:
+    tickets = list(
+        db.scalars(
+            select(Ticket)
+            .where(Ticket.user_id == user_id, Ticket.venue_id == venue.id)
+            .order_by(Ticket.created_at.desc(), Ticket.id.asc())
+        )
+    )
+    if not tickets:
+        return (
+            False,
+            f"Please get a venue pass for {venue.name} before reserving a shuttle.",
+        )
+
+    statuses: list[str] = []
+    for ticket in tickets:
+        is_valid, v_status, _ = ticket_service.evaluate_ticket_validity(ticket, now_utc)
+        if is_valid:
+            return True, None
+        statuses.append(v_status)
+
+    if "expired" in statuses:
+        return (
+            False,
+            f"Your pass for {venue.name} has expired. Please get a fresh demonstration venue pass before reserving a shuttle.",
+        )
+    if "revoked" in statuses:
+        return (
+            False,
+            f"Your pass for {venue.name} is no longer valid. Please get an active venue pass before reserving a shuttle.",
+        )
+    return (
+        False,
+        f"Please get a venue pass for {venue.name} before reserving a shuttle.",
+    )
+
+
 def _visitor_has_valid_venue_pass(
     db: Session,
     user_id: str,
@@ -149,11 +191,10 @@ def _visitor_has_valid_venue_pass(
             select(Ticket).where(
                 Ticket.user_id == user_id,
                 Ticket.venue_id == venue_id,
-                Ticket.entry_status.in_(("unused", "used")),
             )
         )
     )
-    return any(t.valid_until is None or _as_utc(t.valid_until) > now_utc for t in tickets)
+    return any(ticket_service.evaluate_ticket_validity(t, now_utc)[0] for t in tickets)
 
 
 def _gate_name_map(db: Session, venue_id: str) -> dict[str, str]:
@@ -388,11 +429,13 @@ def create_shuttle_reservation(
                 detail=f"Administrators can only reserve shuttles within {actor.venue_id}.",
             )
     else:
-        has_venue_ticket = _visitor_has_valid_venue_pass(db, actor.user_id, venue.id, now_utc)
+        has_venue_ticket, pass_reason = _evaluate_visitor_venue_pass(
+            db, actor.user_id, venue, now_utc
+        )
         if not has_venue_ticket:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Please get a venue pass for {venue.name} before reserving a shuttle.",
+                detail=pass_reason or f"Please get a venue pass for {venue.name} before reserving a shuttle.",
             )
 
     idem_key = (header_idempotency_key or payload.idempotency_key or "").strip() or None
@@ -851,12 +894,10 @@ def get_transport_recommendations(
         has_eligible_pass = False
         eligibility_message = f"Sign in and get a pass for {venue.name} to reserve shuttle seats."
     elif actor.role == "visitor":
-        has_eligible_pass = _visitor_has_valid_venue_pass(db, actor.user_id, venue.id, now_utc)
-        eligibility_message = (
-            None
-            if has_eligible_pass
-            else f"You don't have a pass for {venue.name} yet. Get a free demonstration venue pass to reserve shuttles."
+        has_eligible_pass, pass_reason = _evaluate_visitor_venue_pass(
+            db, actor.user_id, venue, now_utc
         )
+        eligibility_message = None if has_eligible_pass else pass_reason
     elif actor.role == "admin":
         has_eligible_pass = actor.venue_id == venue.id
         eligibility_message = (
