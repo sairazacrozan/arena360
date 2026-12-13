@@ -1,163 +1,324 @@
-# ARENA360 — Human-Centered Venue Companion & Real-Time Operations Platform
+# ARENA360
 
-**Enjoy more. Wait less.**  
-Spend less time in queues and more time enjoying your day across stadiums, water parks, amusement parks, coastal resorts, and concert pavilions.
+### Enjoy more. Wait less.
 
----
+An intelligent, multi-venue experience platform that brings together smart entry management, location-based food delivery, digital passes, transportation and agentic AI in one unified application.
 
-## Core Product Pillars
+## Overview
 
-1. **SeatServe** — Multi-vendor food ordering delivered to seats, tables, cabanas, loungers, or designated delivery zones, with scheduled/immediate IST delivery and live vendor & runner workflows.
-2. **GateFlow** — Deterministic entrance queue estimation, 5/15/30-minute heuristic congestion forecasting, ticket- and accessibility-aware entrance recommendations, bounded crowd redistribution, and operations alerting.
-3. **Shuttle & Parking** — GateFlow-aligned post-event shuttle seat reservations, occupancy-aware parking recommendations, and operator fleet controls.
-4. **Digital Venue Passes & RBAC** — Argon2id + short-lived JWT authentication, HttpOnly refresh cookie rotation with CSRF protection, single-use opaque QR validation, and multi-venue visitor exploration.
-5. **Arena Buddy AI (Milestone 8)** — Google Gemini Flash (`google-genai`) agentic venue companion with 20 allowlisted service tools, MongoDB `ai_conversations` history, Redis replay-protected two-step transaction confirmation, and deterministic fallback.
+ARENA360 addresses the challenges of long entry queues, crowded food counters and inefficient transportation at large entertainment venues.
 
----
+The platform supports stadiums, water parks, amusement parks, resorts and concert venues through a configurable, venue-aware architecture.
 
-## Real-Time Architecture (Milestone 7)
+## Core Features
 
-ARENA360 combines **PostgreSQL** (transactional truth), **Upstash Redis** (distributed edge state & cache), **MongoDB Atlas** (sanitized operational event store), and **authenticated FastAPI WebSockets** (live push updates to React UIs).
+### SeatServe
+- Food delivery directly to seats, tables, cabanas and designated locations.
+- Multi-vendor ordering and unified checkout.
+- Immediate and scheduled orders.
+- Real-time order tracking.
+- Vendor kitchen management and inventory controls.
+- Runner delivery management.
 
-```text
-React + Vite Frontend (WebSocket client + REST polling fallback)
-        │
-        ├── POST /api/ws/ticket (JWT Bearer auth) ──► FastAPI /api/ws
-        ├── REST API (/api/*) ──────────────────────► FastAPI + SQLAlchemy ──► Neon PostgreSQL (Source of Truth)
-        │                                                       │
-        │                                                       ├── Upstash Redis (Rate limit, read cache, WS tickets)
-        │                                                       ├── MongoDB Atlas (`arena360_events` event logs)
-        │                                                       └── WebSocketEventManager (Post-commit broadcast)
+### GateFlow
+- Dynamic entrance recommendations.
+- Estimated queue waiting times.
+- Queue forecasting for 5, 15 and 30 minutes.
+- Intelligent gate redistribution.
+- Accessibility-aware entrance selection.
+- Congestion monitoring and administrative alerts.
+- Venue-specific security and bag checklists.
+
+### Arena Buddy — Agentic AI
+- Gemini-powered conversational assistant.
+- Context-aware venue recommendations.
+- Menu discovery and order tracking.
+- Entrance and transportation assistance.
+- Food ordering and shuttle booking with explicit user confirmation.
+- Conversation history and rule-based fallback.
+
+### Digital Passes
+- Secure QR-based venue passes.
+- Ticket validity and eligibility checks.
+- Duplicate entry prevention.
+- Multi-venue visitor access.
+- Gate validation dashboard.
+
+### Shuttle & Parking
+- Shuttle recommendations and reservations.
+- Seat availability monitoring.
+- Parking recommendations.
+- Find My Car with private parking pins.
+
+### Administration
+- Venue-specific command center.
+- Live congestion monitoring.
+- Ticket validation throughput.
+- Vendor and runner operations.
+- Role-based access control.
+
+## Technology Stack
+
+| Layer | Technology |
+|---|---|
+| Frontend | React, Vite, Tailwind CSS |
+| UI & Visualization | Lucide React, Recharts |
+| Backend | Python, FastAPI |
+| ORM | SQLAlchemy |
+| Database Migrations | Alembic |
+| Relational Database | Neon PostgreSQL |
+| Document Database | MongoDB Atlas |
+| Caching | Upstash Redis |
+| Artificial Intelligence | Google Gemini API |
+| Real-Time Communication | WebSockets |
+| Authentication | JWT, Argon2id |
+| Testing | Pytest, Oxlint |
+| Version Control | Git, GitHub |
+
+## System Architecture
+
+```mermaid
+flowchart TD
+    U[Visitors and Venue Staff] --> F[React Frontend]
+    F <-->|REST API and WebSockets| B[FastAPI Backend]
+
+    B --> S[SeatServe]
+    B --> G[GateFlow]
+    B --> T[Digital Passes]
+    B --> M[Shuttle and Parking]
+    B --> A[Arena Buddy]
+
+    S --> P[(Neon PostgreSQL)]
+    G --> P
+    T --> P
+    M --> P
+
+    B --> R[(Upstash Redis)]
+    B --> D[(MongoDB Atlas)]
+    A --> AI[Gemini API]
+    A --> B
+
+    T -. Proposed Integration .-> J[Legacy Java Box Office and Turnstiles]
 ```
 
-### Upstash Redis Responsibilities
+## Design Decisions
 
-- **Distributed Login Rate Limiting**: Enforces `5` failed login attempts per `300s` across workers using SHA-256 hashed keys under `arena360:<environment>:ratelimit:login:<hash>`, automatically falling back to the in-process `LoginRateLimiter` when Redis is unreachable.
-- **Short-Lived Read-Only Caching**: Caches strictly public venue catalogs (`60s` TTL) and unauthenticated public GateFlow summaries (`20s` TTL), invalidated automatically after admin gate updates, queue simulations, shuttle/parking updates, and automated telemetry ticks. Private tickets, orders, and user-specific recommendations are never cached.
-- **Single-Use WebSocket Tickets**: Exchanges Bearer JWTs (`POST /api/ws/ticket`) for opaque `30s` tickets consumed atomically via `GETDEL` on WebSocket handshake (`GET /api/ws`), with in-memory fallback when Redis is disabled or unavailable.
+- **Modular architecture:** Separates business domains while maintaining a unified codebase.
+- **Polyglot persistence:** Uses different database technologies according to workload requirements.
+- **Transactional consistency:** Protects food inventory, ticket validation and shuttle reservations.
+- **Real-time communication:** Uses WebSockets to distribute application updates.
+- **Human-in-the-loop AI:** Requires explicit confirmation before AI-assisted transactions.
+- **Accessibility:** Incorporates accessible entrance recommendations and responsive interfaces.
+- **Multi-venue support:** Adapts workflows and terminology to different venue categories.
 
-### MongoDB Atlas Responsibilities
+## Supported Demo Venues
 
-Uses `arena360_events` with idempotent index setup (`ensure_indexes()`):
+| Venue | Category | Location |
+|---|---|---|
+| Kaveri Arena | Stadium | Bengaluru |
+| Neela Lagoon | Water Park | Goa |
+| Aravalli Adventure Park | Amusement Park | Pune |
+| Bayview Coastal Resort | Resort | Kovalam |
+| Deccan Live Pavilion | Concert Venue | Hyderabad |
 
-- `operational_events`: Unified sanitized audit trail (`venue_id`, `event_type`, `entity_id`, `timestamp`) for orders, gate events, ticket validations, and transport actions.
-- `gate_telemetry`: Gate telemetry updates, congestion alerts, and recommendation logs with a configurable TTL index (`expires_at`, default `86400s`).
-- `order_events`: SeatServe order lifecycle transitions (`order.created`, `order.status_changed`).
-- `transport_events`: Shuttle availability/reservations and parking occupancy changes (`shuttle.*`, `parking.*`).
+All five venues are fictional demonstration environments.
 
-All collections enforce unique `event_id` deduplication indexes and recursively strip sensitive keys (`password`, `qr_token`, `access_token`, `refresh_token`, `email`, `secret`). MongoDB is strictly supplementary; failures are logged cleanly without rolling back or failing committed PostgreSQL transactions.
+## Getting Started
 
-### WebSocket Event Flow
+### Prerequisites
 
-1. Authenticated client requests `POST /api/ws/ticket` with its Bearer JWT.
-2. Client connects to `ws://<host>/api/ws?ticket=<opaque_ticket>&venue_id=<venue_id>`.
-3. Backend verifies and consumes the single-use ticket, enforcing strict venue isolation for `admin`, `vendor`, `runner`, and `gate_staff` roles (closing unauthorized cross-venue sockets with `4403`). Visitors can switch venues via `{"type": "subscribe", "venue_id": "..."}`.
-4. After PostgreSQL transactions commit, `realtime_service` emits scoped events (`order.created`, `order.status_changed`, `gate.telemetry_updated`, `gate.congestion_changed`, `gate.alert_created`, `shuttle.availability_changed`, `shuttle.reservation_created`, `shuttle.reservation_cancelled`, `parking.occupancy_changed`).
-   - Private `order.*` and `shuttle.reservation_*` events only go to the owning visitor, matching vendor/runner, or venue admin.
-   - Sanitized venue-wide capacity updates (`gate.telemetry_updated`, `shuttle.availability_changed`, `parking.occupancy_changed`) update subscribed venue visitors cleanly without exposing personal records.
-5. Frontend `ArenaRealtimeClient` maintains heartbeats, deduplicates by `event_id`, reconnects with exponential backoff (`1s` to `15s`), updates the UI indicator (`Live updates` / `Reconnecting` / `Periodic updates`), and keeps REST polling enabled automatically whenever WebSockets are offline.
+- Node.js and npm
+- Python
+- Git
+- Neon PostgreSQL account
+- MongoDB Atlas account
+- Upstash Redis account
+- Gemini API key
 
----
+### Clone the Repository
 
-## Environment Configuration (`backend/.env`)
-
-Copy `backend/.env.example` to `backend/.env` and configure placeholders locally (never commit `.env` or real credentials):
-
-```env
-DATABASE_URL=postgresql+psycopg://USER:PASSWORD@HOST-pooler.REGION.aws.neon.tech/neondb?sslmode=require
-DATABASE_URL_UNPOOLED=postgresql+psycopg://USER:PASSWORD@HOST.REGION.aws.neon.tech/neondb?sslmode=require
-DEV_DATABASE_URL=postgresql+psycopg://USER:PASSWORD@DEV-HOST-pooler.REGION.aws.neon.tech/neondb?sslmode=require
-DEV_DATABASE_URL_UNPOOLED=postgresql+psycopg://USER:PASSWORD@DEV-HOST.REGION.aws.neon.tech/neondb?sslmode=require
-CORS_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
-ENVIRONMENT=development
-JWT_SECRET_KEY=replace-with-long-random-secret
-DEMO_ACCOUNT_PASSWORD=replace-with-local-demo-password
-ENABLE_DEMO_MUTATIONS=true
-ENABLE_BACKGROUND_TELEMETRY_SIM=true
-GATEFLOW_SIM_INTERVAL_SECONDS=60
-UPSTASH_REDIS_REST_URL=https://your-redis-instance.upstash.io
-UPSTASH_REDIS_REST_TOKEN=your-upstash-redis-rest-token
-REDIS_TIMEOUT_SECONDS=3.0
-REDIS_VENUE_CACHE_TTL_SECONDS=60
-REDIS_GATEFLOW_CACHE_TTL_SECONDS=20
-WS_TICKET_TTL_SECONDS=30
-MONGODB_URI=mongodb+srv://USER:PASSWORD@cluster.mongodb.net/?retryWrites=true&w=majority
-MONGODB_DATABASE=arena360_events
-MONGO_TIMEOUT_MS=3000
-MONGO_TELEMETRY_RETENTION_SECONDS=86400
+```bash
+git clone https://github.com/sairazacrozan/arena360.git
+cd arena360
 ```
 
-Check `GET /health` or `GET /api/health` for sanitized service status across `postgresql`, `redis`, `mongodb`, `websocket_manager`, and `telemetry_worker`.
-
----
-
-## Local Startup Commands (Windows PowerShell)
-
-### 1. Backend (FastAPI + Neon Development)
+### Backend Setup
 
 ```powershell
 cd backend
-.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-### 2. Frontend (React + Vite Same-Origin API & WS Proxy)
+Create a local `.env` file using the repository's environment configuration template.
 
-```powershell
-cd frontend
-npm run dev -- --port 5173
-```
+Configure the required database connections, authentication secrets and external service credentials before starting the backend.
 
-Open `http://localhost:5173`.
+### Environment Configuration
 
----
-
-## Infrastructure Fallback Behavior & Known Limitations
-
-- **Graceful Degradation**: If Upstash Redis or MongoDB Atlas is disabled, misconfigured, or experiencing network timeouts, ARENA360 uses circuit breakers (`15s` Redis, `30s` MongoDB) and in-memory fallbacks so Neon PostgreSQL transactions, authentication, SeatServe checkout, GateFlow recommendations, and shuttle bookings keep operating normally.
-- **Single-Process WebSocket Delivery**: `WebSocketEventManager` stores active sockets in-process for hackathon MVP deployment (`uvicorn` with 1 worker). Running multiple backend worker processes would require adding Redis Pub/Sub fan-out between workers.
-- **Demonstration Data Scope**: Venue catalogs, queue telemetry ticks, simulated parking occupancy, and demonstration checkout/passes are synthetic hackathon datasets, not live venue sensor hardware or real payment gateways.
-
----
-
-## Arena Buddy Agentic AI Architecture (Milestone 8)
-
-Arena Buddy uses the official `google-genai` Python SDK (`GEMINI_MODEL=gemini-3.5-flash-lite` by default) with bounded async execution, native Gemini function calling, and strict zero-trust server validation.
-
-### Gemini Configuration (`backend/.env`)
+The application uses environment variables including:
 
 ```env
-GEMINI_API_KEY=replace-with-your-gemini-api-key
-GEMINI_MODEL=gemini-3.5-flash-lite
-GEMINI_TIMEOUT_SECONDS=20.0
-GEMINI_MAX_RETRIES=2
-BUDDY_MAX_HISTORY_MESSAGES=16
-BUDDY_MAX_TOOL_ROUNDS=6
-BUDDY_RATE_LIMIT_REQUESTS=20
-BUDDY_RATE_LIMIT_WINDOW_SECONDS=60
-BUDDY_ACTION_TTL_SECONDS=300
-MONGO_CONVERSATIONS_RETENTION_SECONDS=604800
+ENVIRONMENT=development
+
+DATABASE_URL=
+DATABASE_URL_UNPOOLED=
+DEV_DATABASE_URL=
+DEV_DATABASE_URL_UNPOOLED=
+
+JWT_SECRET_KEY=
+DEMO_ACCOUNT_PASSWORD=
+
+UPSTASH_REDIS_REST_URL=
+UPSTASH_REDIS_REST_TOKEN=
+
+MONGODB_URI=
+MONGODB_DATABASE=arena360_events
+
+GEMINI_API_KEY=
+GEMINI_MODEL=
+
+ENABLE_DEMO_MUTATIONS=true
+ENABLE_BACKGROUND_TELEMETRY_SIM=true
+GATEFLOW_SIM_INTERVAL_SECONDS=60
 ```
 
-### Available AI Tools (20 Allowlisted Tools)
+Never commit real credentials or API keys to version control.
 
-- **Venue intelligence**: `get_venue_details`, `get_venue_facilities`, `get_venue_accessibility`
-- **SeatServe intelligence**: `search_menu_items`, `get_available_vendors`, `get_delivery_locations`, `get_my_orders`, `get_order_status`, `prepare_food_order`
-- **GateFlow intelligence**: `get_gate_conditions`, `recommend_entrance`, `get_queue_forecast`
-- **Transport intelligence**: `get_shuttle_routes`, `get_shuttle_availability`, `recommend_shuttle`, `recommend_parking`, `get_my_shuttle_reservations`, `prepare_shuttle_reservation`
-- **Digital passes**: `get_my_venue_passes`, `check_venue_access`
+### Database Migrations
 
-### Agentic Workflow & Two-Step Confirmation
+After configuring the development database:
 
-1. `POST /api/buddy/chat` enforces per-user Redis rate limiting (`20` requests / `60s`), loads user-owned conversation history, builds dynamic venue-aware system instructions, and executes up to `6` Gemini function-calling rounds.
-2. Read tools delegate strictly to existing ARENA360 services (`venue_service`, `order_service`, `gateflow_service`, `transport_service`, `ticket_service`) scoped to the authenticated actor (`actor.user_id` and selected venue).
-3. Transactional tools (`prepare_food_order`, `prepare_shuttle_reservation`) NEVER mutate PostgreSQL directly. Instead, they validate availability/prices on the server and store a single-use pending action in Redis (`300s` TTL).
-4. The frontend displays an itemized preview card with explicit **Confirm** (`POST /api/buddy/actions/{id}/confirm`) and **Cancel** (`POST /api/buddy/actions/{id}/cancel`) buttons.
-5. On confirmation, the backend verifies action ownership, atomically consumes (`GETDEL`) the Redis action to prevent replay attacks, revalidates live PostgreSQL availability/prices, and executes through `order_service.create_checkout` or `transport_service.create_shuttle_reservation`.
+```powershell
+.\.venv\Scripts\python.exe -m alembic -x target=development upgrade head
+```
 
-### Conversation Storage, Security, & Fallback Behavior
+Initialize demonstration data using the repository's seed procedure.
 
-- **MongoDB `ai_conversations`**: Stores user-scoped threads (`user_id`, `conversation_id`, messages, sanitized tool execution badges, recommendation cards) with a TTL retention index (`7` days default). Cross-user read/delete/continue requests return HTTP `403`. When MongoDB is offline, conversations continue via bounded in-memory session storage.
-- **Security Controls**: Tool arguments are validated via Pydantic schemas; non-allowlisted tools are blocked; SQL/shell/external URL tools do not exist; raw QR tokens (`qr_token`), passwords, and JWTs are excluded from LLM context and stored logs.
-- **Deterministic Fallback**: On Gemini quota exhaustion (`429`), invalid key, timeout, or upstream unavailability, Arena Buddy automatically switches to rule-based read-only retrieval against live ARENA360 services and labels the response clearly (`provider_mode="fallback"`).
-- **Redis Action Protection**: If Redis is offline, transactional AI staging/confirmation is disabled safely and Arena Buddy directs visitors to `/food` or `/shuttle-parking`.
+### Run the Backend
 
+```powershell
+$env:ENVIRONMENT = "development"
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --port 8000
+```
+
+### Run the Frontend
+
+Open a separate terminal from the project root:
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+## Local Application URLs
+
+| Service | URL |
+|---|---|
+| Frontend | http://localhost:5173 |
+| Backend | http://127.0.0.1:8000 |
+| API Documentation | http://127.0.0.1:8000/docs |
+| Health Check | http://127.0.0.1:8000/api/health |
+
+## Demo Accounts
+
+| Role | Email |
+|---|---|
+| Visitor | visitor.kaveri@arena360.demo |
+| Administrator | admin.kaveri@arena360.demo |
+| Vendor | vendor.v-st-1@arena360.demo |
+| Runner | runner.kaveri@arena360.demo |
+| Gate Staff | staff.kaveri@arena360.demo |
+
+Demo accounts require the configured `DEMO_ACCOUNT_PASSWORD` and initialized demonstration data.
+
+## Security
+
+- Argon2id password hashing.
+- JWT-based authentication.
+- Protected refresh sessions.
+- Role-based authorization.
+- Venue-scoped staff access.
+- Redis-backed rate limiting.
+- Opaque QR ticket tokens.
+- Atomic ticket validation.
+- Transactional inventory and reservation management.
+- Explicit confirmation for AI-assisted transactions.
+
+## Scalability Strategy
+
+The current implementation provides a modular backend, database connection pooling, Redis caching, WebSocket communication and transactional event outbox.
+
+Proposed enterprise-scale improvements include:
+
+- Horizontal backend scaling.
+- Distributed WebSocket infrastructure.
+- Event streaming and change data capture.
+- Independent service deployment.
+- Database read replicas.
+- Load balancing and CDN integration.
+- Independently deployable micro-frontends.
+
+These improvements represent future production scaling strategies rather than completed infrastructure.
+
+## Legacy System Integration
+
+ARENA360 proposes an integration architecture for existing on-premise Java-based stadium box-office and turnstile systems.
+
+The proposed integration uses a secure adapter layer to exchange ticket validation requests and admission events with legacy infrastructure.
+
+Java is not part of the current application implementation.
+
+Detailed documentation:
+
+- [Legacy Integration Plan](docs/legacy-integration.md)
+- [Problem Statement Compliance](docs/problem-statement-compliance.md)
+
+## Testing
+
+Frontend validation:
+
+```bash
+npm run lint
+npm run build
+```
+
+Backend testing:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -m "not integration"
+```
+
+The project has undergone functional, integration, authentication, authorization and browser-based workflow testing.
+
+## Current Limitations
+
+- Venue telemetry and parking occupancy are simulated.
+- Demonstration passes are not commercially purchased tickets.
+- No live payment gateway is integrated.
+- Legacy Java integration is an architectural proposal.
+- WebSocket distribution currently operates within a single backend process.
+- Native CDC and distributed event streaming are future improvements.
+- Real-world stadium performance has not been independently measured.
+
+## Future Scope
+
+- Live turnstile and IoT sensor integration.
+- Predictive crowd management using real venue data.
+- Commercial ticketing and payment integration.
+- Native mobile applications.
+- Distributed event processing.
+- Advanced anti-scalping mechanisms.
+
+## Developer
+
+**Saira Zac Rozan**
+
+B.Tech Student | Developer | Tech Enthusiast
+
+GitHub: https://github.com/sairazacrozan
+
+---
+
+**ARENA360 — Enjoy more. Wait less.**
