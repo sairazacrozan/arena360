@@ -26,7 +26,10 @@ export default function MyTicketsPage() {
   const [tickets, setTickets] = useState([]);
   const [qrByTicket, setQrByTicket] = useState({});
   const [recommendation, setRecommendation] = useState(null);
-  const [venueFilter, setVenueFilter] = useState('all');
+  const [filterSelection, setFilterSelection] = useState({
+    venueId: selectedVenue.id,
+    filter: 'current',
+  });
   const [loading, setLoading] = useState(false);
   const [issuingPass, setIssuingPass] = useState(false);
   const [passNotice, setPassNotice] = useState('');
@@ -34,6 +37,27 @@ export default function MyTicketsPage() {
 
   const venueId = selectedVenue.id;
   const userRole = user?.role || null;
+  const venueFilter =
+    filterSelection.venueId === venueId
+      ? filterSelection.filter
+      : 'current';
+
+  const setVenueFilter = (filter) => {
+    setFilterSelection({
+      venueId,
+      filter,
+    });
+  };
+  if (filterSelection.venueId !== venueId) {
+    setFilterSelection({
+      venueId,
+      filter: 'current',
+    });
+    setRecommendation(null);
+    setPassNotice('');
+  }
+
+
 
   const loadPasses = useCallback(async () => {
     if (!isAuthenticated || !accessToken || !venueId) return;
@@ -63,9 +87,9 @@ export default function MyTicketsPage() {
       }
 
       const venuePass =
-        list.find((t) => t.venue_id === venueId && t.is_currently_valid !== false) ||
-        list.find((t) => t.venue_id === venueId) ||
-        null;
+        list.find(
+          (t) => t.venue_id === venueId && t.is_currently_valid === true
+        ) || null;
       if (userRole === 'visitor' && venuePass) {
         try {
           const rec = await apiClient.getGateRecommendation(
@@ -279,44 +303,41 @@ export default function MyTicketsPage() {
             </div>
           ) : null}
 
-          {userRole === 'visitor' && tickets.length > 0 ? (
+          {userRole === 'visitor' ? (
             <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Filter passes by venue">
               <button
                 type="button"
                 onClick={() => setVenueFilter('all')}
-                className={`min-h-[38px] rounded-lg border px-3 py-1.5 text-xs font-semibold cursor-pointer ${
-                  venueFilter === 'all'
-                    ? 'border-[#142D25] bg-[#142D25] text-white'
-                    : 'border-[#E3E6E1] bg-white text-[#18221D] hover:bg-[#F2F4F0]'
-                }`}
+                className={`min-h-[38px] rounded-lg border px-3 py-1.5 text-xs font-semibold cursor-pointer ${venueFilter === 'all'
+                  ? 'border-[#142D25] bg-[#142D25] text-white'
+                  : 'border-[#E3E6E1] bg-white text-[#18221D] hover:bg-[#F2F4F0]'
+                  }`}
               >
                 All Venues ({tickets.length})
               </button>
               <button
                 type="button"
                 onClick={() => setVenueFilter('current')}
-                className={`min-h-[38px] rounded-lg border px-3 py-1.5 text-xs font-semibold cursor-pointer ${
-                  venueFilter === 'current'
-                    ? 'border-[#142D25] bg-[#142D25] text-white'
-                    : 'border-[#E3E6E1] bg-white text-[#18221D] hover:bg-[#F2F4F0]'
-                }`}
+                className={`min-h-[38px] rounded-lg border px-3 py-1.5 text-xs font-semibold cursor-pointer ${venueFilter === 'current'
+                  ? 'border-[#142D25] bg-[#142D25] text-white'
+                  : 'border-[#E3E6E1] bg-white text-[#18221D] hover:bg-[#F2F4F0]'
+                  }`}
               >
                 {selectedVenue.name} ({passVenueCounts.get(venueId) || 0})
               </button>
               {venues
-                .filter((v) => v.id !== venueId && (passVenueCounts.get(v.id) || 0) > 0)
+                .filter((v) => v.id !== venueId)
                 .map((v) => (
                   <button
                     key={v.id}
                     type="button"
                     onClick={() => setVenueFilter(v.id)}
-                    className={`min-h-[38px] rounded-lg border px-3 py-1.5 text-xs font-semibold cursor-pointer ${
-                      venueFilter === v.id
-                        ? 'border-[#142D25] bg-[#142D25] text-white'
-                        : 'border-[#E3E6E1] bg-white text-[#18221D] hover:bg-[#F2F4F0]'
-                    }`}
+                    className={`min-h-[38px] rounded-lg border px-3 py-1.5 text-xs font-semibold cursor-pointer ${venueFilter === v.id
+                      ? 'border-[#142D25] bg-[#142D25] text-white'
+                      : 'border-[#E3E6E1] bg-white text-[#18221D] hover:bg-[#F2F4F0]'
+                      }`}
                   >
-                    {v.name} ({passVenueCounts.get(v.id)})
+                    {v.name} ({passVenueCounts.get(v.id) || 0})
                   </button>
                 ))}
             </div>
